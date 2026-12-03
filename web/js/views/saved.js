@@ -78,6 +78,10 @@ export async function profileView() {
       ${pending.length ? html`<section class="section narrow"><h2>Waiting for approval</h2>${pending.map(bizLink)}</section>` : ""}
       ${following.length ? html`<section class="section narrow"><h2>Following</h2>${following.map(bizLink)}</section>` : ""}
       <section class="section narrow">
+        <a class="bizrow" href="#/orders"><span class="avatar" aria-hidden="true">${icon("cart", 20)}</span>
+          <span><strong>My orders</strong><br><span class="muted small">Orders you placed with sellers</span></span></a>
+      </section>
+      <section class="section narrow">
         <h2>Your name</h2>
         <form class="form" data-name-form novalidate>
           <div class="field"><label for="name">Display name</label>

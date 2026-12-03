@@ -495,8 +495,112 @@ service cloud.firestore {
       }
     }
 
+    // ---------- CART (FR-12.1) ----------
+    // users/{uid}/cart/{listing_id}. Only the owner of the cart can touch it. The price is never
+    // stored here: it is read from the listing when the order is placed.
+
+    function isPurchasable(l) {
+      return l.status == 'active' && l.type in ['product', 'service'];
+    }
+
+    function validQuantity(q) {
+      return q is int && q >= 1 && q <= 10;
+    }
+
+    match /users/{userId}/cart/{itemId} {
+      allow read: if isVerifiedStudent() && request.auth.uid == userId;
+
+      // You can add an active product or service that isn't yours. Events use RSVP instead.
+      allow create: if isVerifiedStudent() && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly(['listing_id', 'business_id', 'quantity', 'added_at'])
+        && request.resource.data.keys().hasAll(['listing_id', 'business_id', 'quantity', 'added_at'])
+        && request.resource.data.listing_id is string
+        && itemId == request.resource.data.listing_id
+        && listingAt(request.resource.data.listing_id).business_id == request.resource.data.business_id
+        && isPurchasable(listingAt(request.resource.data.listing_id))
+        && listingAt(request.resource.data.listing_id).owner_id != request.auth.uid
+        && validQuantity(request.resource.data.quantity)
+        && request.resource.data.added_at == request.time;
+
+      allow update: if isVerifiedStudent() && request.auth.uid == userId
+        && onlyChanged(['quantity'])
+        && validQuantity(request.resource.data.quantity);
+
+      allow delete: if isVerifiedStudent() && request.auth.uid == userId;
+    }
+
+    // ---------- ORDERS (FR-12.2) ----------
+    // One order is up to 5 items from one business. The rules check every item against the real
+    // listing (price, title, business, still active) and check that total is the sum, so nobody can
+    // set their own price. Checkout is simulated: payment_ref stays null and the buyer pays the
+    // seller in person. The seller marks it fulfilled or cancelled; the buyer can cancel while
+    // it is still pending.
+
+    // Cost of one item (price x quantity) if it matches its real listing l, or a huge negative
+    // number if anything is off (so the total can never match). The listing and business are
+    // passed in as arguments so each one is read exactly once per request (rules allow at most
+    // 10 document reads and 1000 expressions per request).
+    function orderItemCost(d, item, l) {
+      return (item.keys().hasOnly(['listing_id', 'title', 'price', 'quantity'])
+              && validQuantity(item.quantity)
+              && l.business_id == d.business_id
+              && isPurchasable(l)
+              && item.price == l.price
+              && item.title == l.title)
+        ? item.price * item.quantity : -1000000000;
+    }
+
+    // Slots past the end of the list cost 0.
+    function itemCost(d, i) {
+      return d.items.size() <= i
+        ? 0
+        : orderItemCost(d, d.items[i], listingAt(d.items[i].listing_id));
+    }
+
+    function orderHeaderOk(d, b) {
+      return d.buyer_id == request.auth.uid
+        && d.owner_id == b.owner_id
+        && d.owner_id != request.auth.uid
+        && b.status == 'active';
+    }
+
+    function isValidNewOrder(d) {
+      return d.keys().hasOnly(['buyer_id', 'business_id', 'owner_id', 'items', 'total',
+                               'status', 'payment_ref', 'created_at'])
+        && orderHeaderOk(d, businessAt(d.business_id))
+        && d.items is list
+        && d.items.size() >= 1 && d.items.size() <= 5
+        && d.total is number
+        && d.total >= 0
+        && d.total == itemCost(d, 0) + itemCost(d, 1) + itemCost(d, 2)
+                      + itemCost(d, 3) + itemCost(d, 4)
+        && d.status == 'pending'
+        && d.payment_ref == null
+        && d.created_at == request.time;
+    }
+
+    match /orders/{orderId} {
+      // The buyer, the seller and admins. Queries filter on buyer_id or owner_id.
+      allow read: if isVerifiedStudent()
+        && (resource.data.buyer_id == request.auth.uid
+            || resource.data.owner_id == request.auth.uid
+            || isAdmin());
+
+      allow create: if isVerifiedStudent() && isValidNewOrder(request.resource.data);
+
+      allow update: if isVerifiedStudent()
+        && onlyChanged(['status'])
+        && resource.data.status == 'pending'
+        && ((resource.data.buyer_id == request.auth.uid
+              && request.resource.data.status == 'cancelled')
+            || (resource.data.owner_id == request.auth.uid
+              && request.resource.data.status in ['fulfilled', 'cancelled']));
+
+      // Orders are records: never deleted.
+    }
+
     // Everything else is closed until its rules are written
-    // (notifications, cart, orders, activity).
+    // (notifications, activity).
     // docs/data-model.md lists the fields for each one.
   }
 }

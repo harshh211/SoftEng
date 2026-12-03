@@ -114,6 +114,27 @@ function newReport(user, overrides = {}) {
   };
 }
 
+// ---------- Cart and order helpers ----------
+const cartItem = (listingId = "productListing", overrides = {}) => ({
+  listing_id: listingId, business_id: "aliceBiz", quantity: 1, added_at: serverTimestamp(), ...overrides,
+});
+const cartDoc = (user, listingId = "productListing") => doc(as(user), "users", user.uid, "cart", listingId);
+
+const PRODUCT = { listing_id: "productListing", title: "Hair Care Bundle", price: 25, quantity: 2 };
+const SERVICE = { listing_id: "activeListing", title: "Box Braids", price: 120, quantity: 1 };
+
+function newOrder(user, overrides = {}) {
+  return {
+    buyer_id: user.uid, business_id: "aliceBiz", owner_id: ALICE.uid,
+    items: [PRODUCT], total: 50, status: "pending", payment_ref: null, created_at: serverTimestamp(),
+    ...overrides,
+  };
+}
+
+async function seedOrder(overrides = {}) {
+  await seed("orders", "order1", newOrder(BOB, overrides));
+}
+
 // ---------- Messaging helpers ----------
 // BOB chats with CLUB (the owner of clubOrg); the conversation ID is clubOrg_bob.
 function newConversation(user, overrides = {}) {
@@ -205,6 +226,9 @@ beforeEach(async () => {
     await setDoc(doc(db, "listings", "activeListing"), newListing());
     await setDoc(doc(db, "listings", "hiddenListing"), newListing({ status: "hidden" }));
     await setDoc(doc(db, "listings", "removedListing"), newListing({ status: "removed" }));
+    await setDoc(doc(db, "listings", "productListing"), newListing({
+      type: "product", title: "Hair Care Bundle", title_lower: "hair care bundle", price: 25,
+    }));
     await setDoc(doc(db, "listings", "eventListing"), newListing({
       business_id: "clubOrg", owner_id: CLUB.uid, business_type: "organization",
       category_id: "clubs-social", type: "event", title: "Chess Night", title_lower: "chess night",
@@ -1037,11 +1061,221 @@ describe("messages", () => {
   });
 });
 
+// ---------- cart ----------
+describe("cart", () => {
+  test("a student can add a product or a service to their cart", async () => {
+    await assertSucceeds(setDoc(cartDoc(BOB), cartItem()));
+    await assertSucceeds(setDoc(cartDoc(BOB, "activeListing"), cartItem("activeListing", { quantity: 3 })));
+  });
+
+  test("the doc ID must be the listing ID, and business_id must match the listing", async () => {
+    await assertFails(setDoc(doc(as(BOB), "users", "bob", "cart", "other"), cartItem()));
+    await assertFails(setDoc(cartDoc(BOB), cartItem("productListing", { business_id: "clubOrg" })));
+  });
+
+  test("cannot add events, hidden or removed listings, ones that don't exist, or your own", async () => {
+    await assertFails(setDoc(cartDoc(BOB, "eventListing"), cartItem("eventListing", { business_id: "clubOrg" })));
+    await assertFails(setDoc(cartDoc(BOB, "hiddenListing"), cartItem("hiddenListing")));
+    await assertFails(setDoc(cartDoc(BOB, "removedListing"), cartItem("removedListing")));
+    await assertFails(setDoc(cartDoc(BOB, "nope"), cartItem("nope")));
+    await assertFails(setDoc(cartDoc(ALICE), cartItem()));
+  });
+
+  test("quantity must be a whole number from 1 to 10", async () => {
+    await assertFails(setDoc(cartDoc(BOB), cartItem("productListing", { quantity: 0 })));
+    await assertFails(setDoc(cartDoc(BOB), cartItem("productListing", { quantity: 11 })));
+    await assertFails(setDoc(cartDoc(BOB), cartItem("productListing", { quantity: 1.5 })));
+    await assertSucceeds(setDoc(cartDoc(BOB), cartItem("productListing", { quantity: 10 })));
+  });
+
+  test("no extra fields, and added_at must be the server time", async () => {
+    await assertFails(setDoc(cartDoc(BOB), cartItem("productListing", { price: 1 })));
+    await assertFails(setDoc(cartDoc(BOB), cartItem("productListing",
+      { added_at: Timestamp.fromDate(new Date("2020-01-01")) })));
+  });
+
+  test("you can only use your own cart", async () => {
+    await assertFails(setDoc(doc(as(BOB), "users", "alice", "cart", "productListing"), cartItem()));
+  });
+
+  test("unverified and non-GSU accounts cannot add to a cart", async () => {
+    await assertFails(setDoc(doc(as(BOB, { email_verified: false }), "users", "bob", "cart", "productListing"), cartItem()));
+    const outsider = { uid: "eve", email: "eve@gmail.com" };
+    await assertFails(setDoc(cartDoc(outsider), cartItem()));
+  });
+
+  test("only the owner of a cart can read it, not even an admin", async () => {
+    await seed("users/bob/cart", "productListing", cartItem());
+    await assertSucceeds(getDoc(cartDoc(BOB)));
+    await assertSucceeds(getDocs(collection(as(BOB), "users", "bob", "cart")));
+    await assertFails(getDoc(doc(as(ALICE), "users", "bob", "cart", "productListing")));
+    await assertFails(getDoc(doc(as(ADMIN), "users", "bob", "cart", "productListing")));
+    await assertFails(getDocs(collection(as(ALICE), "users", "bob", "cart")));
+  });
+
+  test("you can change the quantity, and nothing else", async () => {
+    await seed("users/bob/cart", "productListing", cartItem());
+    await assertSucceeds(updateDoc(cartDoc(BOB), { quantity: 4 }));
+    await assertFails(updateDoc(cartDoc(BOB), { quantity: 0 }));
+    await assertFails(updateDoc(cartDoc(BOB), { quantity: 11 }));
+    await assertFails(updateDoc(cartDoc(BOB), { listing_id: "activeListing" }));
+    await assertFails(updateDoc(cartDoc(BOB), { business_id: "clubOrg" }));
+    await assertFails(updateDoc(doc(as(ALICE), "users", "bob", "cart", "productListing"), { quantity: 2 }));
+  });
+
+  test("you can remove your own cart items, not someone else's", async () => {
+    await seed("users/bob/cart", "productListing", cartItem());
+    await assertFails(deleteDoc(doc(as(ALICE), "users", "bob", "cart", "productListing")));
+    await assertSucceeds(deleteDoc(cartDoc(BOB)));
+  });
+});
+
+// ---------- orders ----------
+describe("orders", () => {
+  const place = (user, overrides) => setDoc(doc(as(user), "orders", "order1"), newOrder(user, overrides));
+
+  test("a student can place an order for items at the listed price", async () => {
+    await assertSucceeds(place(BOB));
+  });
+
+  test("an order can have 2 items", async () => {
+    await assertSucceeds(place(BOB, { items: [PRODUCT, SERVICE], total: 170 }));
+  });
+
+  test("an order can have 3 items", async () => {
+    const three = Array(3).fill({ ...PRODUCT, quantity: 1 });
+    await assertSucceeds(place(BOB, { items: three, total: 75 }));
+  });
+
+  test("an order can have 5 items", async () => {
+    const five = Array(5).fill({ ...PRODUCT, quantity: 1 });
+    await assertSucceeds(place(BOB, { items: five, total: 125 }));
+  });
+
+  test("at least 1 and at most 5 items", async () => {
+    await assertFails(place(BOB, { items: [], total: 0 }));
+    const six = Array(6).fill({ ...PRODUCT, quantity: 1 });
+    await assertFails(place(BOB, { items: six, total: 150 }));
+  });
+
+  test("the total must be the sum of price times quantity", async () => {
+    await assertFails(place(BOB, { total: 1 }));
+    await assertFails(place(BOB, { total: 49.99 }));
+    await assertFails(place(BOB, { items: [PRODUCT, SERVICE], total: 50 }));
+  });
+
+  test("the price and title must match the real listing", async () => {
+    await assertFails(place(BOB, { items: [{ ...PRODUCT, price: 1 }], total: 2 }));
+    await assertFails(place(BOB, { items: [{ ...PRODUCT, title: "Free stuff" }] }));
+    await assertFails(place(BOB, { items: [{ ...PRODUCT, price: -25 }], total: -50 }));
+  });
+
+  test("quantity must be a whole number from 1 to 10", async () => {
+    await assertFails(place(BOB, { items: [{ ...PRODUCT, quantity: 0 }], total: 0 }));
+    await assertFails(place(BOB, { items: [{ ...PRODUCT, quantity: 11 }], total: 275 }));
+    await assertFails(place(BOB, { items: [{ ...PRODUCT, quantity: 1.5 }], total: 37.5 }));
+  });
+
+  test("items must be active products or services from the order's business", async () => {
+    await assertFails(place(BOB, { items: [{ listing_id: "eventListing", title: "Chess Night", price: 0, quantity: 1 }], total: 0 }));
+    await assertFails(place(BOB, { items: [{ listing_id: "hiddenListing", title: "Box Braids", price: 120, quantity: 1 }], total: 120 }));
+    await assertFails(place(BOB, { items: [{ listing_id: "nope", title: "x", price: 1, quantity: 1 }], total: 1 }));
+  });
+
+  test("owner_id must be the business's owner, and not you", async () => {
+    await assertFails(place(BOB, { owner_id: BOB.uid }));
+    await assertFails(place(BOB, { owner_id: CLUB.uid }));
+    await assertFails(place(ALICE, { buyer_id: ALICE.uid, owner_id: ALICE.uid }));
+  });
+
+  test("cannot order from a suspended business or one that doesn't exist", async () => {
+    await assertFails(place(BOB, { business_id: "suspendedBiz" }));
+    await assertFails(place(BOB, { business_id: "nope" }));
+  });
+
+  test("an order starts pending, unpaid, with the server time", async () => {
+    await assertFails(place(BOB, { status: "paid" }));
+    await assertFails(place(BOB, { status: "fulfilled" }));
+    await assertFails(place(BOB, { payment_ref: "pi_123" }));
+    await assertFails(place(BOB, { created_at: Timestamp.fromDate(new Date("2020-01-01")) }));
+  });
+
+  test("the buyer must be you, with no extra fields", async () => {
+    await assertFails(place(BOB, { buyer_id: CLUB.uid }));
+    await assertFails(place(BOB, { discount: 10 }));
+    await assertFails(place(BOB, { items: [{ ...PRODUCT, note: "free" }] }));
+  });
+
+  test("unverified and non-GSU accounts cannot order", async () => {
+    await assertFails(setDoc(doc(as(BOB, { email_verified: false }), "orders", "order1"), newOrder(BOB)));
+    const outsider = { uid: "eve", email: "eve@gmail.com" };
+    await assertFails(setDoc(doc(as(outsider), "orders", "order1"), newOrder(outsider)));
+  });
+
+  test("the buyer, the seller and admins can read an order; others cannot", async () => {
+    await seedOrder();
+    await assertSucceeds(getDoc(doc(as(BOB), "orders", "order1")));
+    await assertSucceeds(getDoc(doc(as(ALICE), "orders", "order1")));
+    await assertSucceeds(getDoc(doc(as(ADMIN), "orders", "order1")));
+    await assertFails(getDoc(doc(as(CLUB), "orders", "order1")));
+  });
+
+  test("buyers and sellers can list their own orders, but not everyone's", async () => {
+    await seedOrder();
+    await assertSucceeds(getDocs(query(collection(as(BOB), "orders"), where("buyer_id", "==", BOB.uid))));
+    await assertSucceeds(getDocs(query(collection(as(ALICE), "orders"), where("owner_id", "==", ALICE.uid))));
+    await assertFails(getDocs(query(collection(as(CLUB), "orders"), where("buyer_id", "==", BOB.uid))));
+    await assertFails(getDocs(collection(as(BOB), "orders")));
+  });
+
+  test("the buyer can cancel a pending order, but not mark it fulfilled", async () => {
+    await seedOrder();
+    await assertFails(updateDoc(doc(as(BOB), "orders", "order1"), { status: "fulfilled" }));
+    await assertFails(updateDoc(doc(as(BOB), "orders", "order1"), { status: "paid" }));
+    await assertSucceeds(updateDoc(doc(as(BOB), "orders", "order1"), { status: "cancelled" }));
+  });
+
+  test("the seller can fulfil or cancel a pending order", async () => {
+    await seedOrder();
+    await assertSucceeds(updateDoc(doc(as(ALICE), "orders", "order1"), { status: "fulfilled" }));
+    await seed("orders", "order2", newOrder(BOB));
+    await assertSucceeds(updateDoc(doc(as(ALICE), "orders", "order2"), { status: "cancelled" }));
+  });
+
+  test("nobody else can change an order's status", async () => {
+    await seedOrder();
+    await assertFails(updateDoc(doc(as(CLUB), "orders", "order1"), { status: "cancelled" }));
+    await assertFails(updateDoc(doc(as(ADMIN), "orders", "order1"), { status: "cancelled" }));
+  });
+
+  test("only the status can change, never the items, total or people", async () => {
+    await seedOrder();
+    await assertFails(updateDoc(doc(as(ALICE), "orders", "order1"), { status: "fulfilled", total: 1 }));
+    await assertFails(updateDoc(doc(as(BOB), "orders", "order1"), { status: "cancelled", owner_id: BOB.uid }));
+    await assertFails(updateDoc(doc(as(BOB), "orders", "order1"), { total: 1 }));
+    await assertFails(updateDoc(doc(as(BOB), "orders", "order1"), { payment_ref: "pi_123" }));
+  });
+
+  test("a finished order cannot be changed again", async () => {
+    await seedOrder({ status: "fulfilled" });
+    await assertFails(updateDoc(doc(as(ALICE), "orders", "order1"), { status: "cancelled" }));
+    await assertFails(updateDoc(doc(as(BOB), "orders", "order1"), { status: "cancelled" }));
+    await seed("orders", "order2", newOrder(BOB, { status: "cancelled" }));
+    await assertFails(updateDoc(doc(as(ALICE), "orders", "order2"), { status: "fulfilled" }));
+  });
+
+  test("orders are never deleted", async () => {
+    await seedOrder();
+    await assertFails(deleteDoc(doc(as(BOB), "orders", "order1")));
+    await assertFails(deleteDoc(doc(as(ALICE), "orders", "order1")));
+    await assertFails(deleteDoc(doc(as(ADMIN), "orders", "order1")));
+  });
+});
+
 // ---------- everything else ----------
 describe("collections without rules yet", () => {
   test("are locked", async () => {
-    await assertFails(getDoc(doc(as(BOB), "orders", "o1")));
     await assertFails(setDoc(doc(as(BOB), "notifications", "n1"), { user_id: BOB.uid }));
-    await assertFails(setDoc(doc(as(BOB), "users", BOB.uid, "cart", "activeListing"), { listing_id: "activeListing" }));
+    await assertFails(setDoc(doc(as(BOB), "users", BOB.uid, "activity", "a1"), { kind: "view" }));
   });
 });

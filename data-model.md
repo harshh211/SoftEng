@@ -286,12 +286,14 @@ so no new index is needed.
 `user_id`, `type` (`message` · `membership` · `review` · `report`), `text`, `link`, `read` (bool),
 `created_at`.
 
-### `users/{user_id}/cart/{listing_id}` ⬜
+### `users/{user_id}/cart/{listing_id}` ✅
 
-FR-12.1. Stored under the user. Fields: `listing_id`, `business_id`, `quantity` (int ≥ 1), `added_at`.
-Read the price from the listing at checkout, never from the cart.
+FR-12.1. Stored under the user, doc ID is the listing ID. Fields: `listing_id`, `business_id`
+(must match the listing), `quantity` (whole number 1 to 10), `added_at` (server time). Only the
+owner of the cart can read or write it. You can add an active product or service that isn't yours,
+not an event. The price is never stored here: it is read from the listing at checkout.
 
-### `orders/{order_id}` ⬜
+### `orders/{order_id}` ✅
 
 FR-12.2.
 
@@ -299,15 +301,21 @@ FR-12.2.
 |---|---|---|
 | `buyer_id` | string | |
 | `business_id` | string | |
-| `owner_id` | string | Copy, so the seller can query their orders |
-| `items` | array of maps | `{listing_id, title, price, quantity}`, copied at checkout |
-| `total` | number | |
-| `status` | string | `pending` · `paid` · `fulfilled` · `cancelled` |
-| `payment_ref` | string \| null | Stripe payment ID, or null for a simulated checkout |
-| `created_at` | timestamp | |
+| `owner_id` | string | Copy of the business owner, so the seller can query their orders |
+| `items` | array of maps (1 to 5) | `{listing_id, title, price, quantity}`, copied from the real listing at checkout |
+| `total` | number | Must equal the sum of price times quantity |
+| `status` | string | `pending` · `paid` · `fulfilled` · `cancelled`. Starts `pending`. `paid` is kept for real online payments later |
+| `payment_ref` | string \| null | Stripe payment ID later; `null` while checkout is simulated |
+| `created_at` | timestamp | Server time |
 
-A Cloud Function or a transaction creates the order and calculates `total`, so a user can't set
-their own price.
+There is no Cloud Function. The security rules do the job: they read every item's listing and check
+that the price, title and business match, that the listing is an active product or service, and that
+`total` is the sum, so a buyer can't set their own price. One order covers one business and up to
+5 items (the app sends bigger carts as several orders). Checkout is simulated: nothing is charged and
+the buyer pays the seller in person. The buyer can cancel while the order is `pending`; the seller can
+mark it `fulfilled` or `cancelled`. Only `status` can change, and a finished order can't change
+again. Orders are never deleted. The buyer, the seller and admins can read an order; queries
+filter on `buyer_id` or `owner_id`.
 
 ### `users/{user_id}/activity/{activity_id}` ⬜
 

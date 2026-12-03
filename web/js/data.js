@@ -452,3 +452,108 @@ export async function markRead(conversation) {
     unread_by: conversation.unread_by.filter((x) => x !== me),
   });
 }
+
+// ---- Cart (FR-12.1) -----------------------------------------------------------------
+// users/{uid}/cart/{listing_id} holds only the listing and a quantity. Prices are always read
+// from the listing, so a stale cart can never carry an old price into an order.
+const cart = { items: [], unsub: null, listeners: new Set() };
+const emitCart = () => cart.listeners.forEach((fn) => fn(cart.items));
+
+export function startCart() {
+  stopCart();
+  const uid = session.user.uid;
+  cart.unsub = onSnapshot(
+    collection(db, "users", uid, "cart"),
+    (snap) => { cart.items = snap.docs.map(withId); emitCart(); },
+    (err) => console.warn("Cart:", err.code || err),
+  );
+}
+export function stopCart() {
+  if (cart.unsub) cart.unsub();
+  cart.unsub = null;
+  cart.items = [];
+  emitCart();
+}
+export function onCart(fn) {
+  cart.listeners.add(fn);
+  fn(cart.items);
+  return () => cart.listeners.delete(fn);
+}
+export const cartCount = (items = cart.items) => items.reduce((n, i) => n + (i.quantity || 0), 0);
+export const cartLine = (listingId) => cart.items.find((i) => i.id === listingId) || null;
+
+export async function addToCart(listing, quantity = 1) {
+  const uid = session.user.uid;
+  const ref = doc(db, "users", uid, "cart", listing.id);
+  const existing = cartLine(listing.id);
+  if (existing) {
+    await updateDoc(ref, { quantity: Math.min(10, existing.quantity + quantity) });
+  } else {
+    await setDoc(ref, {
+      listing_id: listing.id, business_id: listing.business_id, quantity, added_at: serverTimestamp(),
+    });
+  }
+}
+export async function setCartQuantity(listingId, quantity) {
+  await updateDoc(doc(db, "users", session.user.uid, "cart", listingId), { quantity });
+}
+export async function removeFromCart(listingId) {
+  await deleteDoc(doc(db, "users", session.user.uid, "cart", listingId));
+}
+
+// ---- Orders (FR-12.2) ---------------------------------------------------------------
+// Checkout is simulated for now: nothing is charged, the order is a request the seller fulfils
+// and the buyer pays in person. The rules check every price against the real listing.
+export const ORDER_MAX_ITEMS = 5;
+
+// lines: [{ listing, quantity }] that are still available. Makes one order per business (and per
+// 5 items), each in its own batch together with removing those items from the cart.
+export async function placeOrders(lines) {
+  const uid = session.user.uid;
+  const byBiz = new Map();
+  lines.forEach((l) => {
+    const list = byBiz.get(l.listing.business_id) || [];
+    list.push(l);
+    byBiz.set(l.listing.business_id, list);
+  });
+  let placed = 0;
+  for (const [businessId, list] of byBiz) {
+    const business = await getBusiness(businessId);
+    if (!business || business.status !== "active") throw new Error("This seller isn't available right now.");
+    for (let i = 0; i < list.length; i += ORDER_MAX_ITEMS) {
+      const chunk = list.slice(i, i + ORDER_MAX_ITEMS);
+      const items = chunk.map((l) => ({
+        listing_id: l.listing.id, title: l.listing.title, price: l.listing.price, quantity: l.quantity,
+      }));
+      let total = 0;
+      items.forEach((it) => { total += it.price * it.quantity; });
+      const batch = writeBatch(db);
+      batch.set(doc(collection(db, "orders")), {
+        buyer_id: uid, business_id: businessId, owner_id: business.owner_id, items, total,
+        status: "pending", payment_ref: null, created_at: serverTimestamp(),
+      });
+      chunk.forEach((l) => batch.delete(doc(db, "users", uid, "cart", l.listing.id)));
+      await batch.commit();
+      placed += 1;
+    }
+  }
+  return placed;
+}
+
+const newestOrder = (a, b) => (b.created_at?.seconds ?? Infinity) - (a.created_at?.seconds ?? Infinity);
+export async function getMyOrders(uid) {
+  const snap = await getDocs(query(collection(db, "orders"), where("buyer_id", "==", uid)));
+  return snap.docs.map(withId).sort(newestOrder);
+}
+export async function getSellerOrders(uid) {
+  const snap = await getDocs(query(collection(db, "orders"), where("owner_id", "==", uid)));
+  return snap.docs.map(withId).sort(newestOrder);
+}
+export async function setOrderStatus(orderId, status) {
+  await updateDoc(doc(db, "orders", orderId), { status });
+}
+
+export async function getCartItems() {
+  const snap = await getDocs(collection(db, "users", session.user.uid, "cart"));
+  return snap.docs.map(withId);
+}

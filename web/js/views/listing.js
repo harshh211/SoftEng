@@ -2,7 +2,7 @@
 import { html, icon, starsFill, formatPrice, formatEventRange, formatLong, initials, toast, friendlyError, setBusy, $, $$ } from "../ui.js";
 import {
   convId, getListing, getBusiness, categoryMap, getReviews, userName, saveReview, deleteReview, setListingStatus, session,
-  getRsvpInfo, setRsvp, getMyReport, submitReport, REPORT_REASONS,
+  getRsvpInfo, setRsvp, getMyReport, submitReport, REPORT_REASONS, addToCart, cartLine,
 } from "../data.js";
 import { cover, typeLabel, heartButton, wireCommon, statusChip, emptyState } from "../components.js";
 import { navigate } from "../router.js";
@@ -56,6 +56,7 @@ export async function listingView({ params }) {
   const isEventListing = listing.type === "event";
   const canReport = listing.owner_id !== me && listing.status === "active";
   const canMessage = canReport;
+  const canBuy = canReport && ["product", "service"].includes(listing.type);
   const [business, categories, reviews, rsvp, myReport] = await Promise.all([
     getBusiness(listing.business_id).catch(() => null), categoryMap(), getReviews(listing.id).catch(() => []),
     isEventListing ? getRsvpInfo(listing.id).catch(() => ({ count: 0, mine: false })) : null,
@@ -103,6 +104,9 @@ export async function listingView({ params }) {
           <div class="actions">
             ${rsvp && !ended && listing.status === "active" ? html`<button type="button" class="btn ${rsvp.mine ? "" : "btn--primary"}" data-rsvp aria-pressed="${rsvp.mine ? "true" : "false"}">
               ${rsvp.mine ? html`${icon("check", 18)} You're going` : html`${icon("calendar", 18)} I'm going`}</button>` : ""}
+            ${canBuy ? (cartLine(listing.id)
+              ? html`<a class="btn" href="#/cart">${icon("cart", 18)} In your cart</a>`
+              : html`<button type="button" class="btn btn--primary" data-cart>${icon("cart", 18)} Add to cart</button>`) : ""}
             ${canMessage ? html`<a class="btn" href="#/messages/${convId(listing.business_id, me)}?biz=${listing.business_id}&listing=${listing.id}">${icon("message", 18)} Message seller</a>` : ""}
             ${heartButton(listing.id, "heart--btn")}
             ${isOwner ? html`<a class="btn" href="#/shop/listing/${listing.id}/edit">${icon("edit", 18)} Edit listing</a>` : ""}
@@ -202,6 +206,16 @@ export async function listingView({ params }) {
           toast(next ? "You're on the list" : "RSVP cancelled");
         } catch (ex) { toast(friendlyError(ex), "error"); }
         rsvpBtn.disabled = false;
+      });
+
+      const cartBtn = $("[data-cart]", root);
+      if (cartBtn) cartBtn.addEventListener("click", async () => {
+        cartBtn.disabled = true;
+        try {
+          await addToCart(listing, 1);
+          toast("Added to your cart");
+          cartBtn.outerHTML = `<a class="btn" href="#/cart">${icon("cart", 18)} In your cart</a>`;
+        } catch (ex) { toast(friendlyError(ex), "error"); cartBtn.disabled = false; }
       });
 
       const report = $("[data-report-form]", root);

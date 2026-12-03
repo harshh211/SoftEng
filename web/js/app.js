@@ -1,7 +1,8 @@
 // Bento: starts the app, watches the sign-in state, and shows the right page.
 import { auth, onAuthStateChanged, IS_LOCAL } from "./fb.js";
 import { ensureProfile } from "./auth.js";
-import { session, loadFavorites, invalidate, startInbox, stopInbox, onInbox, unreadCount } from "./data.js";
+import { session, loadFavorites, invalidate, startInbox, stopInbox, onInbox, unreadCount,
+  startCart, stopCart, onCart, cartCount } from "./data.js";
 import { html, icon, initials, friendlyError, $ } from "./ui.js";
 import { parseHash, navigate, compile } from "./router.js";
 import { skeletonGrid, emptyState } from "./components.js";
@@ -14,6 +15,8 @@ import { shopView } from "./views/shop.js";
 import { businessFormView, listingFormView } from "./views/forms.js";
 import { reportsView } from "./views/admin.js";
 import { inboxView, threadView } from "./views/messages.js";
+import { cartView } from "./views/cart.js";
+import { ordersView } from "./views/orders.js";
 
 // access: "public" (signed out only), "verify" (signed in, not yet verified), "app" (verified)
 const ROUTES = [
@@ -34,6 +37,8 @@ const ROUTES = [
   ["/admin/reports", reportsView, "app", "profile"],
   ["/messages", inboxView, "app", "messages"],
   ["/messages/:id", threadView, "app", "messages"],
+  ["/cart", cartView, "app", "cart"],
+  ["/orders", ordersView, "app", "profile"],
 ].map(([pattern, view, access, nav]) => ({ match: compile(pattern), view, access, nav }));
 
 const NAV = [
@@ -60,6 +65,8 @@ function shell(active) {
         <nav class="topnav" aria-label="Main">
           ${NAV.map(([id, label, , path]) => html`<a href="#${path}" data-nav="${id}" ${id === active ? 'aria-current="page"' : ""}>${label}</a>`)}
         </nav>
+        <a class="iconbtn topbar__cart" href="#/cart" aria-label="Cart" data-cart-link>
+          ${icon("cart", 22)}<span class="badge badge--nori" data-cart-badge hidden></span></a>
         <a class="iconbtn topbar__msg" href="#/messages" aria-label="Messages" data-msg-link>
           ${icon("message", 22)}<span class="badge" data-msg-badge hidden></span></a>
         <a class="avatar avatar--sm topbar__me" href="#/profile" aria-label="Your profile"><span data-me-initials>${initials(name)}</span></a>
@@ -83,6 +90,18 @@ function updateBadge() {
   });
 }
 onInbox(updateBadge);
+
+function updateCartBadge() {
+  const n = session.user ? cartCount() : 0;
+  document.querySelectorAll("[data-cart-badge]").forEach((el) => {
+    el.textContent = n > 9 ? "9+" : String(n);
+    el.hidden = n === 0;
+  });
+  document.querySelectorAll("[data-cart-link]").forEach((a) => {
+    a.setAttribute("aria-label", n ? `Cart, ${n} item${n === 1 ? "" : "s"}` : "Cart");
+  });
+}
+onCart(updateCartBadge);
 
 function setActive(active) {
   document.querySelectorAll("[data-nav]").forEach((a) => {
@@ -123,6 +142,7 @@ async function render() {
   if (verified && inboxFor !== session.user.uid) {
     inboxFor = session.user.uid;
     startInbox();
+    startCart();
   }
 
   // Page frame
@@ -133,6 +153,7 @@ async function render() {
     app.innerHTML = shell(found.nav);
     shellFor = session.user.uid;
     updateBadge();
+    updateCartBadge();
   } else {
     setActive(found.nav);
   }
@@ -183,6 +204,7 @@ onAuthStateChanged(auth, async (user) => {
       if (user.emailVerified) await loadFavorites(user.uid).catch(() => {});
     } else {
       stopInbox();
+      stopCart();
       inboxFor = null;
     }
   } catch (err) {
