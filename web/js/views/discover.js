@@ -80,7 +80,7 @@ export async function discoverView({ query }) {
         </section>` : ""}
 
       <section class="section" aria-live="polite">
-        <h2>${hasFilters ? `${results.length} result${results.length === 1 ? "" : "s"}` : "Everything on Bento"}</h2>
+        <h2>${hasFilters ? `${results.length} result${results.length === 1 ? "" : "s"}` : "Everything on Panther City Market"}</h2>
         ${grid(results.map((l) => listingCard(l, ctx)), emptyState({
           title: "No listings match your search",
           text: hasFilters ? "Try a different word, or clear the filters." : "Nothing has been posted yet. Be the first!",

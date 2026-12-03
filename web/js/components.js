@@ -1,5 +1,5 @@
 // Reusable pieces of UI: listing cards, empty states, the placeholder art, favorite buttons.
-import { html, raw, icon, formatPrice, formatEventRange, toDate } from "./ui.js";
+import { html, raw, icon, formatPrice, formatEventRange, toDate, initials } from "./ui.js";
 import { session, toggleFavorite } from "./data.js";
 import { toast, friendlyError, $$ } from "./ui.js";
 
@@ -18,10 +18,16 @@ export function art(seed = "", cls = "") {
 
 export function cover(listing, cls = "") {
   const photo = listing.photos && listing.photos[0];
-  if (photo && /^https:\/\//.test(photo)) {
+  if (photo && /^(https:\/\/|data:image\/jpeg;base64,)/.test(photo)) {
     return html`<div class="cover ${cls}"><img src="${photo}" alt="" loading="lazy" referrerpolicy="no-referrer" data-fallback>${art(listing.id, "art--under")}</div>`;
   }
   return html`<div class="cover ${cls}">${art(listing.id)}</div>`;
+}
+
+// The inside of a round avatar: the profile photo if there is one, otherwise the initials.
+export function avatarInner(profile) {
+  if (profile?.profile_photo_url) return html`<img src="${profile.profile_photo_url}" alt="">`;
+  return html`<span data-me-initials>${initials(profile?.name || "")}</span>`;
 }
 
 export function typeLabel(type) {

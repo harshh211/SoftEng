@@ -4,8 +4,8 @@ import { IS_LOCAL, GSU_EMAIL, auth } from "../fb.js";
 import { logIn, signUp, resetPassword, resendVerification, checkVerified, verifyInEmulator, logOut } from "../auth.js";
 import { navigate } from "../router.js";
 
-const brand = html`<a class="brand brand--lg" href="#/login" aria-label="Bento">
-  <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="brand__name">Bento</span></a>`;
+const brand = html`<a class="brand brand--lg" href="#/login" aria-label="Panther City Market">
+  <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="brand__name">Panther City Market</span></a>`;
 
 const TEST_ACCOUNTS = [
   ["Dana", "student", "dana@student.gsu.edu"],
@@ -39,7 +39,7 @@ export async function loginView() {
             <button class="btn btn--primary btn--block" type="submit">Log in</button>
             <button class="btn btn--quiet btn--block" type="button" data-forgot>Forgot password?</button>
           </form>
-          <p class="auth__switch">New to Bento? <a href="#/signup">Create an account</a></p>
+          <p class="auth__switch">New to Panther City Market? <a href="#/signup">Create an account</a></p>
           ${IS_LOCAL ? html`
             <div class="devbox">
               <p class="small"><strong>Test accounts</strong> (local emulator only). Password: bento123</p>
@@ -92,7 +92,7 @@ export async function signupView() {
       <main class="auth" id="main">
         <div class="auth__card">
           ${brand}
-          <h1>Join Bento</h1>
+          <h1>Join Panther City Market</h1>
           <p class="muted">Only GSU students can sign up. We'll email you a link to confirm.</p>
           <form class="form" novalidate>
             <div class="field"><label for="name">Your name</label>
@@ -155,14 +155,15 @@ export async function verifyView() {
       </main>`,
     mount(root) {
       const done = () => navigate("/discover");
-      $("[data-check]", root).addEventListener("click", async (e) => {
+      const checkBtn = $("[data-check]", root);
+      checkBtn.addEventListener("click", async () => {
         showError(root, "");
-        setBusy(e.currentTarget, true, "Checking…");
+        setBusy(checkBtn, true, "Checking…");
         try {
           if (await checkVerified()) return done();
           showError(root, "Not verified yet. Open the link in the email first.");
         } catch (err) { showError(root, friendlyError(err)); }
-        setBusy(e.currentTarget, false);
+        setBusy(checkBtn, false);
       });
       $("[data-resend]", root).addEventListener("click", async () => {
         try { await resendVerification(); toast("Email sent again."); }

@@ -2,7 +2,9 @@
 import { html, icon, toast, friendlyError, setBusy, toLocalInput, $, $$ } from "../ui.js";
 import {
   getBusiness, getListing, getMyBusinesses, getCategories, categoryMap, saveBusiness, saveListing, session,
+  getListingPhotos, saveListingPhotos,
 } from "../data.js";
+import { MAX_PHOTOS, PHOTO, THUMB, resizeImage } from "../photos.js";
 import { emptyState } from "../components.js";
 import { navigate } from "../router.js";
 
@@ -83,6 +85,7 @@ export async function listingFormView({ params, query }) {
     getCategories(), categoryMap(), getMyBusinesses(uid), editing ? getListing(params.id).catch(() => null) : null,
   ]);
   const myBiz = myBizAll.filter((b) => b.status === "active");
+  const savedPhotos = editing && existing && existing.owner_id === uid ? await getListingPhotos(params.id).catch(() => []) : [];
 
   if (editing && (!existing || existing.owner_id !== uid)) {
     return { title: "Not found", html: emptyState({ title: "You can't edit this listing", action: html`<a class="btn" href="#/shop">Back to My shop</a>` }) };
@@ -141,9 +144,10 @@ export async function listingFormView({ params, query }) {
           <input id="availability" name="availability" maxlength="500" placeholder="Weekdays after 3pm" value="${l.availability || ""}"></div>
         <div class="field"><label for="location">Location</label>
           <input id="location" name="location" maxlength="200" value="${l.location || ""}"></div>
-        <div class="field"><label for="photo">Photo link (optional)</label>
-          <input id="photo" name="photo" type="url" placeholder="https://…" value="${(l.photos && l.photos[0]) || ""}">
-          <small class="muted">Paste a link to an image. Photo uploads are coming.</small></div>
+        <div class="field"><label>Photos</label>
+          <div class="photopick" data-photopick></div>
+          <input type="file" accept="image/jpeg,image/png,image/webp" multiple hidden data-photo-input>
+          <small class="muted">Up to ${MAX_PHOTOS}. The first one is the cover. They're resized for you.</small></div>
         <div class="field field--half"><label for="status">Visibility</label>
           <select id="status" name="status">
             <option value="active" ${l.status === "active" ? "selected" : ""}>Live (everyone can see it)</option>
@@ -183,6 +187,52 @@ export async function listingFormView({ params, query }) {
       typeRadios.forEach((r) => r.addEventListener("change", sync));
       sync();
 
+      // ---- photos ----
+      // `photos` holds data URLs. An older listing may have a linked photo instead; it stays until
+      // the person adds or removes photos here.
+      let photos = savedPhotos.map((p) => p.data);
+      let legacy = editing && !photos.length && /^https:\/\//.test(existing.photos?.[0] || "") ? existing.photos[0] : null;
+      let touched = false;
+      const box = $("[data-photopick]", root);
+      const fileInput = $("[data-photo-input]", root);
+      const drawPhotos = () => {
+        const items = legacy ? [legacy] : photos;
+        box.innerHTML = html`
+          ${items.map((src, i) => html`
+            <figure class="photopick__item">
+              <img src="${src}" alt="Photo ${i + 1}" referrerpolicy="no-referrer">
+              ${i === 0 ? html`<figcaption class="photopick__cover">Cover</figcaption>`
+                : html`<button type="button" class="photopick__btn" data-cover="${i}">Make cover</button>`}
+              <button type="button" class="photopick__x" data-del="${i}" aria-label="Remove photo ${i + 1}">${icon("x", 16)}</button>
+            </figure>`)}
+          ${items.length < MAX_PHOTOS ? html`<button type="button" class="photopick__add" data-add>${icon("plus", 22)}<span>Add photo</span></button>` : ""}`.toString();
+        $("[data-add]", box)?.addEventListener("click", () => fileInput.click());
+        $$("[data-del]", box).forEach((b) => b.addEventListener("click", () => {
+          touched = true;
+          if (legacy) legacy = null; else photos.splice(Number(b.dataset.del), 1);
+          drawPhotos();
+        }));
+        $$("[data-cover]", box).forEach((b) => b.addEventListener("click", () => {
+          touched = true;
+          const [p] = photos.splice(Number(b.dataset.cover), 1);
+          photos.unshift(p);
+          drawPhotos();
+        }));
+      };
+      fileInput.addEventListener("change", async () => {
+        const files = [...fileInput.files].slice(0, MAX_PHOTOS - photos.length);
+        fileInput.value = "";
+        if (!files.length) return;
+        const add = $("[data-add]", box);
+        if (add) add.disabled = true;
+        for (const f of files) {
+          try { photos.push(await resizeImage(f, PHOTO)); touched = true; legacy = null; }
+          catch (err) { toast(err.message || friendlyError(err), "error"); }
+        }
+        drawPhotos();
+      });
+      drawPhotos();
+
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
         const fd = new FormData(form);
@@ -195,12 +245,10 @@ export async function listingFormView({ params, query }) {
           price: Math.round(Number(fd.get("price")) * 100) / 100,
           availability: String(fd.get("availability") || "").trim(),
           location: String(fd.get("location")).trim(),
-          photo: String(fd.get("photo") || "").trim(),
           status: fd.get("status"),
         };
         if (!data.title) return showErr(form, "Give your listing a title.");
         if (fd.get("price") === "" || Number.isNaN(data.price) || data.price < 0) return showErr(form, "Enter a price (0 if it's free).");
-        if (data.photo && !/^https:\/\//i.test(data.photo)) return showErr(form, "The photo link must start with https://");
         if (type === "event") {
           data.event_start = fd.get("event_start") ? new Date(fd.get("event_start")) : null;
           data.event_end = fd.get("event_end") ? new Date(fd.get("event_end")) : null;
@@ -213,7 +261,16 @@ export async function listingFormView({ params, query }) {
         setBusy(btn, true, "Saving…");
         try {
           const biz = (editing ? myBizAll : myBiz).find((b) => b.id === bizSel.value);
+          if (touched) data.thumb = photos.length ? await resizeImage(photos[0], THUMB) : "";
           const id = await saveListing(editing ? params.id : null, data, biz, catMap[data.category_id]?.name || "");
+          if (touched) {
+            try { await saveListingPhotos(id, photos, savedPhotos.length); }
+            catch (err) {
+              // The listing itself is saved; go to its edit page so the photos can be tried again.
+              toast(`Listing saved, but the photos didn't: ${friendlyError(err)}`, "error");
+              return navigate(`/shop/listing/${id}/edit`);
+            }
+          }
           toast(editing ? "Listing saved" : "Listing published");
           navigate(`/listing/${id}`);
         } catch (err) { showErr(form, friendlyError(err)); setBusy(btn, false); }
