@@ -90,6 +90,30 @@ function newReview(user, overrides = {}) {
   };
 }
 
+function newRsvp(user, listingId = "eventListing", overrides = {}) {
+  return { listing_id: listingId, user_id: user.uid, created_at: serverTimestamp(), ...overrides };
+}
+
+function newFollow(user, businessId = "aliceBiz", overrides = {}) {
+  return { user_id: user.uid, business_id: businessId, created_at: serverTimestamp(), ...overrides };
+}
+
+function newMembership(user, overrides = {}) {
+  return {
+    business_id: "clubOrg", owner_id: CLUB.uid, user_id: user.uid,
+    status: "pending", requested_at: serverTimestamp(), decided_at: null,
+    ...overrides,
+  };
+}
+
+function newReport(user, overrides = {}) {
+  return {
+    reporter_id: user.uid, listing_id: "activeListing", reason: "scam", details: "Asked me to pay first.",
+    status: "open", reviewed_by: null, resolution: null, created_at: serverTimestamp(),
+    ...overrides,
+  };
+}
+
 // Writes a favorite or review directly, with rules turned off, so a test can start from one.
 async function seed(path, id, data) {
   await testEnv.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), path, id), data));
@@ -134,6 +158,11 @@ beforeEach(async () => {
     await setDoc(doc(db, "listings", "activeListing"), newListing());
     await setDoc(doc(db, "listings", "hiddenListing"), newListing({ status: "hidden" }));
     await setDoc(doc(db, "listings", "removedListing"), newListing({ status: "removed" }));
+    await setDoc(doc(db, "listings", "eventListing"), newListing({
+      business_id: "clubOrg", owner_id: CLUB.uid, business_type: "organization",
+      category_id: "clubs-social", type: "event", title: "Chess Night", title_lower: "chess night",
+      price: 0, event_start: Timestamp.fromDate(new Date("2030-01-01T18:00:00Z")),
+    }));
   });
 });
 
@@ -531,10 +560,266 @@ describe("reviews", () => {
   });
 });
 
+// ---------- rsvps ----------
+describe("rsvps", () => {
+  test("a verified student can RSVP to an active event", async () => {
+    await assertSucceeds(setDoc(doc(as(BOB), "rsvps", "eventListing_bob"), newRsvp(BOB)));
+  });
+
+  test("the doc ID must be listing_user, and the user must be you", async () => {
+    await assertFails(setDoc(doc(as(BOB), "rsvps", "wrong-id"), newRsvp(BOB)));
+    await assertFails(setDoc(doc(as(BOB), "rsvps", "eventListing_club"), newRsvp(CLUB)));
+  });
+
+  test("you can only RSVP to active events, not other listings", async () => {
+    await assertFails(setDoc(doc(as(BOB), "rsvps", "activeListing_bob"), newRsvp(BOB, "activeListing")));
+    await assertFails(setDoc(doc(as(BOB), "rsvps", "nope_bob"), newRsvp(BOB, "nope")));
+    await seed("listings", "hiddenEvent", newListing({
+      business_id: "clubOrg", owner_id: CLUB.uid, business_type: "organization",
+      category_id: "clubs-social", type: "event", status: "hidden",
+      event_start: Timestamp.fromDate(new Date("2030-01-01T18:00:00Z")),
+    }));
+    await assertFails(setDoc(doc(as(BOB), "rsvps", "hiddenEvent_bob"), newRsvp(BOB, "hiddenEvent")));
+  });
+
+  test("cannot add extra fields or backdate created_at", async () => {
+    await assertFails(setDoc(doc(as(BOB), "rsvps", "eventListing_bob"), newRsvp(BOB, "eventListing", { vip: true })));
+    await assertFails(setDoc(doc(as(BOB), "rsvps", "eventListing_bob"),
+      newRsvp(BOB, "eventListing", { created_at: Timestamp.fromDate(new Date("2020-01-01")) })));
+  });
+
+  test("unverified and non-GSU accounts cannot RSVP", async () => {
+    await assertFails(setDoc(doc(as(BOB, { email_verified: false }), "rsvps", "eventListing_bob"), newRsvp(BOB)));
+    const outsider = { uid: "eve", email: "eve@gmail.com" };
+    await assertFails(setDoc(doc(as(outsider), "rsvps", "eventListing_eve"), newRsvp(outsider)));
+  });
+
+  test("verified students can read and count RSVPs for an event", async () => {
+    await seed("rsvps", "eventListing_bob", newRsvp(BOB));
+    await assertSucceeds(getDocs(query(collection(as(ALICE), "rsvps"), where("listing_id", "==", "eventListing"))));
+    await assertSucceeds(getDocs(query(collection(as(BOB), "rsvps"), where("user_id", "==", BOB.uid))));
+    await assertFails(getDoc(doc(as(ALICE, { email_verified: false }), "rsvps", "eventListing_bob")));
+  });
+
+  test("RSVPs cannot be edited", async () => {
+    await seed("rsvps", "eventListing_bob", newRsvp(BOB));
+    await assertFails(updateDoc(doc(as(BOB), "rsvps", "eventListing_bob"), { listing_id: "activeListing" }));
+  });
+
+  test("you can cancel your own RSVP, not someone else's", async () => {
+    await seed("rsvps", "eventListing_bob", newRsvp(BOB));
+    await assertFails(deleteDoc(doc(as(ALICE), "rsvps", "eventListing_bob")));
+    await assertSucceeds(deleteDoc(doc(as(BOB), "rsvps", "eventListing_bob")));
+  });
+});
+
+// ---------- follows ----------
+describe("follows", () => {
+  test("a verified student can follow an active business", async () => {
+    await assertSucceeds(setDoc(doc(as(BOB), "follows", "bob_aliceBiz"), newFollow(BOB)));
+    await assertSucceeds(setDoc(doc(as(BOB), "follows", "bob_clubOrg"), newFollow(BOB, "clubOrg")));
+  });
+
+  test("cannot follow your own business, a suspended one, or one that doesn't exist", async () => {
+    await assertFails(setDoc(doc(as(ALICE), "follows", "alice_aliceBiz"), newFollow(ALICE)));
+    await assertFails(setDoc(doc(as(BOB), "follows", "bob_suspendedBiz"), newFollow(BOB, "suspendedBiz")));
+    await assertFails(setDoc(doc(as(BOB), "follows", "bob_nope"), newFollow(BOB, "nope")));
+  });
+
+  test("the doc ID must be user_business, and the user must be you", async () => {
+    await assertFails(setDoc(doc(as(BOB), "follows", "whatever"), newFollow(BOB)));
+    await assertFails(setDoc(doc(as(BOB), "follows", "club_aliceBiz"), newFollow(CLUB)));
+  });
+
+  test("unverified and non-GSU accounts cannot follow", async () => {
+    await assertFails(setDoc(doc(as(BOB, { email_verified: false }), "follows", "bob_aliceBiz"), newFollow(BOB)));
+    const outsider = { uid: "eve", email: "eve@gmail.com" };
+    await assertFails(setDoc(doc(as(outsider), "follows", "eve_aliceBiz"), newFollow(outsider)));
+  });
+
+  test("verified students can read follows (follower counts, my follows)", async () => {
+    await seed("follows", "bob_aliceBiz", newFollow(BOB));
+    await assertSucceeds(getDocs(query(collection(as(CLUB), "follows"), where("business_id", "==", "aliceBiz"))));
+    await assertSucceeds(getDocs(query(collection(as(BOB), "follows"), where("user_id", "==", BOB.uid))));
+    await assertFails(getDoc(doc(as(CLUB, { email_verified: false }), "follows", "bob_aliceBiz")));
+  });
+
+  test("you can unfollow, but not remove someone else's follow; no edits", async () => {
+    await seed("follows", "bob_aliceBiz", newFollow(BOB));
+    await assertFails(updateDoc(doc(as(BOB), "follows", "bob_aliceBiz"), { business_id: "clubOrg" }));
+    await assertFails(deleteDoc(doc(as(ALICE), "follows", "bob_aliceBiz")));
+    await assertSucceeds(deleteDoc(doc(as(BOB), "follows", "bob_aliceBiz")));
+  });
+});
+
+// ---------- memberships ----------
+describe("memberships", () => {
+  test("a student can request to join an organization", async () => {
+    await assertSucceeds(setDoc(doc(as(BOB), "memberships", "clubOrg_bob"), newMembership(BOB)));
+  });
+
+  test("cannot join a regular business or your own club", async () => {
+    await assertFails(setDoc(doc(as(BOB), "memberships", "aliceBiz_bob"),
+      newMembership(BOB, { business_id: "aliceBiz", owner_id: ALICE.uid })));
+    await assertFails(setDoc(doc(as(CLUB), "memberships", "clubOrg_club"), newMembership(CLUB)));
+  });
+
+  test("owner_id must be the organization's real owner", async () => {
+    await assertFails(setDoc(doc(as(BOB), "memberships", "clubOrg_bob"), newMembership(BOB, { owner_id: BOB.uid })));
+  });
+
+  test("a request must start as pending, and cannot be pre-approved", async () => {
+    await assertFails(setDoc(doc(as(BOB), "memberships", "clubOrg_bob"), newMembership(BOB, { status: "approved" })));
+    await assertFails(setDoc(doc(as(BOB), "memberships", "clubOrg_bob"),
+      newMembership(BOB, { decided_at: serverTimestamp() })));
+  });
+
+  test("the doc ID must be business_user, and the user must be you", async () => {
+    await assertFails(setDoc(doc(as(BOB), "memberships", "anything"), newMembership(BOB)));
+    await assertFails(setDoc(doc(as(BOB), "memberships", "clubOrg_alice"), newMembership(ALICE)));
+  });
+
+  test("unverified accounts cannot request membership", async () => {
+    await assertFails(setDoc(doc(as(BOB, { email_verified: false }), "memberships", "clubOrg_bob"), newMembership(BOB)));
+  });
+
+  test("the member and the owner can read a pending request; others cannot", async () => {
+    await seed("memberships", "clubOrg_bob", newMembership(BOB));
+    await assertSucceeds(getDoc(doc(as(BOB), "memberships", "clubOrg_bob")));
+    await assertSucceeds(getDoc(doc(as(CLUB), "memberships", "clubOrg_bob")));
+    await assertSucceeds(getDoc(doc(as(ADMIN), "memberships", "clubOrg_bob")));
+    await assertFails(getDoc(doc(as(ALICE), "memberships", "clubOrg_bob")));
+  });
+
+  test("everyone verified can read approved members, but not pending ones", async () => {
+    await seed("memberships", "clubOrg_bob", newMembership(BOB, { status: "approved", decided_at: serverTimestamp() }));
+    await assertSucceeds(getDocs(query(collection(as(ALICE), "memberships"),
+      where("business_id", "==", "clubOrg"), where("status", "==", "approved"))));
+    await assertFails(getDocs(query(collection(as(ALICE), "memberships"), where("business_id", "==", "clubOrg"))));
+  });
+
+  test("the owner can query their requests; a member can query their own", async () => {
+    await seed("memberships", "clubOrg_bob", newMembership(BOB));
+    await assertSucceeds(getDocs(query(collection(as(CLUB), "memberships"), where("owner_id", "==", CLUB.uid))));
+    await assertSucceeds(getDocs(query(collection(as(BOB), "memberships"), where("user_id", "==", BOB.uid))));
+  });
+
+  test("only the organization's owner can approve or reject", async () => {
+    await seed("memberships", "clubOrg_bob", newMembership(BOB));
+    const approve = { status: "approved", decided_at: serverTimestamp() };
+    await assertFails(updateDoc(doc(as(BOB), "memberships", "clubOrg_bob"), approve));
+    await assertFails(updateDoc(doc(as(ALICE), "memberships", "clubOrg_bob"), approve));
+    await assertSucceeds(updateDoc(doc(as(CLUB), "memberships", "clubOrg_bob"), approve));
+  });
+
+  test("the owner can reject, but only to approved or rejected, and nothing else may change", async () => {
+    await seed("memberships", "clubOrg_bob", newMembership(BOB));
+    const ref = doc(as(CLUB), "memberships", "clubOrg_bob");
+    await assertFails(updateDoc(ref, { status: "pending", decided_at: serverTimestamp() }));
+    await assertFails(updateDoc(ref, { status: "approved" }));
+    await assertFails(updateDoc(ref, { status: "approved", decided_at: serverTimestamp(), user_id: ALICE.uid }));
+    await assertFails(updateDoc(ref, { status: "approved", decided_at: serverTimestamp(), owner_id: BOB.uid }));
+    await assertSucceeds(updateDoc(ref, { status: "rejected", decided_at: serverTimestamp() }));
+  });
+
+  test("the member can cancel or leave; the owner can remove; others cannot", async () => {
+    await seed("memberships", "clubOrg_bob", newMembership(BOB));
+    await assertFails(deleteDoc(doc(as(ALICE), "memberships", "clubOrg_bob")));
+    await assertSucceeds(deleteDoc(doc(as(BOB), "memberships", "clubOrg_bob")));
+    await seed("memberships", "clubOrg_bob", newMembership(BOB));
+    await assertSucceeds(deleteDoc(doc(as(CLUB), "memberships", "clubOrg_bob")));
+  });
+});
+
+// ---------- reports ----------
+describe("reports", () => {
+  test("a student can report an active listing they don't own", async () => {
+    await assertSucceeds(setDoc(doc(as(BOB), "reports", "bob_activeListing"), newReport(BOB)));
+  });
+
+  test("the reason must be from the list, and 'other' needs details", async () => {
+    await assertFails(setDoc(doc(as(BOB), "reports", "bob_activeListing"), newReport(BOB, { reason: "boring" })));
+    await assertFails(setDoc(doc(as(BOB), "reports", "bob_activeListing"), newReport(BOB, { reason: "other", details: "" })));
+    await assertSucceeds(setDoc(doc(as(BOB), "reports", "bob_activeListing"),
+      newReport(BOB, { reason: "other", details: "Photos are stolen." })));
+  });
+
+  test("details can be left out for a listed reason, but not be too long", async () => {
+    const noDetails = newReport(BOB);
+    delete noDetails.details;
+    await assertSucceeds(setDoc(doc(as(BOB), "reports", "bob_activeListing"), noDetails));
+    await assertFails(setDoc(doc(as(BOB), "reports", "bob_activeListing"),
+      newReport(BOB, { details: "x".repeat(1001) })));
+  });
+
+  test("cannot report your own listing, a hidden one, or one that doesn't exist", async () => {
+    await assertFails(setDoc(doc(as(ALICE), "reports", "alice_activeListing"), newReport(ALICE)));
+    await assertFails(setDoc(doc(as(BOB), "reports", "bob_hiddenListing"), newReport(BOB, { listing_id: "hiddenListing" })));
+    await assertFails(setDoc(doc(as(BOB), "reports", "bob_nope"), newReport(BOB, { listing_id: "nope" })));
+  });
+
+  test("a report starts open with no reviewer or resolution", async () => {
+    await assertFails(setDoc(doc(as(BOB), "reports", "bob_activeListing"), newReport(BOB, { status: "resolved" })));
+    await assertFails(setDoc(doc(as(BOB), "reports", "bob_activeListing"), newReport(BOB, { resolution: "dismissed" })));
+    await assertFails(setDoc(doc(as(BOB), "reports", "bob_activeListing"), newReport(BOB, { reviewed_by: ADMIN.uid })));
+  });
+
+  test("the doc ID must be reporter_listing, and the reporter must be you", async () => {
+    await assertFails(setDoc(doc(as(BOB), "reports", "anything"), newReport(BOB)));
+    await assertFails(setDoc(doc(as(BOB), "reports", "club_activeListing"), newReport(CLUB)));
+  });
+
+  test("unverified and non-GSU accounts cannot report", async () => {
+    await assertFails(setDoc(doc(as(BOB, { email_verified: false }), "reports", "bob_activeListing"), newReport(BOB)));
+    const outsider = { uid: "eve", email: "eve@gmail.com" };
+    await assertFails(setDoc(doc(as(outsider), "reports", "eve_activeListing"), newReport(outsider)));
+  });
+
+  test("only the reporter and admins can read a report", async () => {
+    await seed("reports", "bob_activeListing", newReport(BOB));
+    await assertSucceeds(getDoc(doc(as(BOB), "reports", "bob_activeListing")));
+    await assertSucceeds(getDoc(doc(as(ADMIN), "reports", "bob_activeListing")));
+    await assertFails(getDoc(doc(as(ALICE), "reports", "bob_activeListing")));
+    await assertFails(getDoc(doc(as(CLUB), "reports", "bob_activeListing")));
+  });
+
+  test("an admin can list open reports; a student cannot", async () => {
+    await seed("reports", "bob_activeListing", newReport(BOB));
+    await assertSucceeds(getDocs(query(collection(as(ADMIN), "reports"), where("status", "==", "open"))));
+    await assertFails(getDocs(query(collection(as(BOB), "reports"), where("status", "==", "open"))));
+    await assertSucceeds(getDocs(query(collection(as(BOB), "reports"), where("reporter_id", "==", BOB.uid))));
+  });
+
+  test("only an admin can close a report, as the reviewer, with a valid decision", async () => {
+    await seed("reports", "bob_activeListing", newReport(BOB));
+    const close = { status: "resolved", reviewed_by: ADMIN.uid, resolution: "removed" };
+    await assertFails(updateDoc(doc(as(BOB), "reports", "bob_activeListing"), close));
+    await assertFails(updateDoc(doc(as(ADMIN), "reports", "bob_activeListing"), { ...close, reviewed_by: BOB.uid }));
+    await assertFails(updateDoc(doc(as(ADMIN), "reports", "bob_activeListing"), { ...close, resolution: "ignored" }));
+    await assertFails(updateDoc(doc(as(ADMIN), "reports", "bob_activeListing"), { ...close, reason: "spam" }));
+    await assertSucceeds(updateDoc(doc(as(ADMIN), "reports", "bob_activeListing"), close));
+  });
+
+  test("a resolved report cannot be reopened or changed", async () => {
+    await seed("reports", "bob_activeListing", newReport(BOB, {
+      status: "resolved", reviewed_by: ADMIN.uid, resolution: "dismissed",
+    }));
+    await assertFails(updateDoc(doc(as(ADMIN), "reports", "bob_activeListing"),
+      { status: "resolved", reviewed_by: ADMIN.uid, resolution: "removed" }));
+  });
+
+  test("only an admin can delete a report", async () => {
+    await seed("reports", "bob_activeListing", newReport(BOB));
+    await assertFails(deleteDoc(doc(as(BOB), "reports", "bob_activeListing")));
+    await assertSucceeds(deleteDoc(doc(as(ADMIN), "reports", "bob_activeListing")));
+  });
+});
+
 // ---------- everything else ----------
 describe("collections without rules yet", () => {
   test("are locked", async () => {
-    await assertFails(setDoc(doc(as(BOB), "reports", "r1"), { reason: "spam" }));
-    await assertFails(getDoc(doc(as(BOB), "rsvps", "r1")));
+    await assertFails(setDoc(doc(as(BOB), "conversations", "c1"), { participant_ids: [BOB.uid, ALICE.uid] }));
+    await assertFails(getDoc(doc(as(BOB), "orders", "o1")));
+    await assertFails(setDoc(doc(as(BOB), "notifications", "n1"), { user_id: BOB.uid }));
   });
 });

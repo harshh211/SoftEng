@@ -2,6 +2,7 @@
 import { html, icon, initials, formatPrice, formatEventRange, toast, friendlyError, $, $$ } from "../ui.js";
 import {
   getMyBusinesses, getMyListings, categoryMap, setListingStatus, deleteListing, deleteBusiness, session,
+  getMembershipsForOwner, decideMembership, removeMembership, userName,
 } from "../data.js";
 import { pageHead, emptyState, statusChip } from "../components.js";
 import { typeLabel } from "../components.js";
@@ -25,9 +26,33 @@ function listingRow(l) {
     </li>`;
 }
 
+function memberRow(m, name) {
+  const when = m.status === "pending";
+  return html`
+    <li class="row" data-member="${m.id}">
+      <span class="avatar avatar--sm" aria-hidden="true">${initials(name)}</span>
+      <div class="row__main"><span class="row__title">${name}</span>
+        <p class="muted small">${when ? "Wants to join" : m.status === "approved" ? "Member" : "Not approved"}</p></div>
+      <div class="row__actions">
+        ${when ? html`
+          <button type="button" class="btn btn--small btn--primary" data-decide="${m.id}" data-status="approved">${icon("check", 16)} Approve</button>
+          <button type="button" class="btn btn--small" data-decide="${m.id}" data-status="rejected">Decline</button>`
+          : html`<button type="button" class="iconbtn iconbtn--danger" data-remove-member="${m.id}"
+              aria-label="${m.status === "approved" ? "Remove" : "Clear"} ${name}">${icon("x", 18)}</button>`}
+      </div>
+    </li>`;
+}
+
 export async function shopView() {
   const uid = session.user.uid;
-  const [businesses, listings, categories] = await Promise.all([getMyBusinesses(uid), getMyListings(uid), categoryMap()]);
+  const [businesses, listings, categories, memberships] = await Promise.all([
+    getMyBusinesses(uid), getMyListings(uid), categoryMap(), getMembershipsForOwner(uid).catch(() => []),
+  ]);
+  const names = new Map(await Promise.all([...new Set(memberships.map((m) => m.user_id))]
+    .map(async (id) => [id, await userName(id)])));
+  const order = { pending: 0, approved: 1, rejected: 2 };
+  const membersOf = (bizId) => memberships.filter((m) => m.business_id === bizId)
+    .sort((a, b) => order[a.status] - order[b.status]);
   const byBiz = new Map();
   listings.forEach((l) => { (byBiz.get(l.business_id) || byBiz.set(l.business_id, []).get(l.business_id)).push(l); });
 
@@ -59,12 +84,31 @@ export async function shopView() {
           ${(byBiz.get(b.id) || []).length
             ? html`<ul class="rows">${byBiz.get(b.id).map(listingRow)}</ul>`
             : html`<p class="muted">No listings yet.</p>`}
+          ${b.type === "organization" ? html`
+            <h3 class="panel__sub">Members</h3>
+            ${membersOf(b.id).length
+              ? html`<ul class="rows">${membersOf(b.id).map((m) => memberRow(m, names.get(m.user_id)))}</ul>`
+              : html`<p class="muted">No requests yet. Students can join from your club page.</p>`}` : ""}
         </section>`)}`,
     mount(root) {
       const again = () => navigate("/shop");
       $$("[data-toggle]", root).forEach((b) => b.addEventListener("click", async () => {
         const next = b.dataset.status === "active" ? "hidden" : "active";
         try { await setListingStatus(b.dataset.toggle, next); toast(next === "hidden" ? "Listing hidden" : "Listing is live"); again(); }
+        catch (err) { toast(friendlyError(err), "error"); }
+      }));
+      $$("[data-decide]", root).forEach((b) => b.addEventListener("click", async () => {
+        b.disabled = true;
+        try {
+          await decideMembership(b.dataset.decide, b.dataset.status);
+          toast(b.dataset.status === "approved" ? "Member approved" : "Request declined");
+          again();
+        } catch (err) { toast(friendlyError(err), "error"); b.disabled = false; }
+      }));
+      $$("[data-remove-member]", root).forEach((b) => b.addEventListener("click", async () => {
+        const m = memberships.find((x) => x.id === b.dataset.removeMember);
+        if (m.status === "approved" && !confirm(`Remove ${names.get(m.user_id)} from the club?`)) return;
+        try { await removeMembership(m.business_id, m.user_id); toast("Removed"); again(); }
         catch (err) { toast(friendlyError(err), "error"); }
       }));
       $$("[data-delete-listing]", root).forEach((b) => b.addEventListener("click", async () => {

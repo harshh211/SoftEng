@@ -1,6 +1,9 @@
 // Saved listings (FR-6) and the profile page.
-import { html, icon, initials, toast, friendlyError, setBusy, $ } from "../ui.js";
-import { loadFavorites, getListing, categoryMap, businessMap, session, updateMyName } from "../data.js";
+import { html, icon, initials, formatEventRange, toast, friendlyError, setBusy, $ } from "../ui.js";
+import {
+  loadFavorites, getListing, categoryMap, businessMap, session, updateMyName,
+  getMyRsvps, getMyFollows, getMyMemberships, getActiveListings,
+} from "../data.js";
 import { listingCard, grid, emptyState, pageHead, wireCommon } from "../components.js";
 import { logOut } from "../auth.js";
 import { updateProfile, auth } from "../fb.js";
@@ -43,6 +46,19 @@ const ROLE_LABEL = {
 
 export async function profileView() {
   const p = session.profile;
+  const uid = session.user.uid;
+  const [rsvps, follows, memberships, businesses, allListings] = await Promise.all([
+    getMyRsvps(uid).catch(() => []), getMyFollows(uid).catch(() => []),
+    getMyMemberships(uid).catch(() => []), businessMap().catch(() => ({})),
+    getActiveListings().catch(() => []),
+  ]);
+  const going = allListings.filter((l) => rsvps.includes(l.id) && l.type === "event")
+    .sort((a, b) => (a.event_start?.seconds || 0) - (b.event_start?.seconds || 0));
+  const clubs = memberships.filter((m) => m.status === "approved").map((m) => businesses[m.business_id]).filter(Boolean);
+  const pending = memberships.filter((m) => m.status === "pending").map((m) => businesses[m.business_id]).filter(Boolean);
+  const following = follows.map((id) => businesses[id]).filter(Boolean);
+  const bizLink = (b) => html`<a class="bizrow" href="#/business/${b.id}"><span class="avatar avatar--sm" aria-hidden="true">${initials(b.name)}</span>
+    <span><strong>${b.name}</strong><br><span class="muted small">${b.type === "organization" ? "Student organization" : "Student business"}</span></span></a>`;
   return {
     title: "Profile",
     html: html`
@@ -55,6 +71,12 @@ export async function profileView() {
           <p><span class="chip">${ROLE_LABEL[p.role] || p.role}</span> ${p.is_verified ? html`<span class="chip chip--ok">${icon("check", 14)} Verified GSU student</span>` : ""}</p>
         </div>
       </section>
+      ${going.length ? html`<section class="section narrow"><h2>Events you're going to</h2>
+        <ul class="rows">${going.map((l) => html`<li class="row"><div class="row__main"><a class="row__title" href="#/listing/${l.id}">${l.title}</a>
+          <p class="muted small">${l.event_start ? formatEventRange(l.event_start) : ""}</p></div></li>`)}</ul></section>` : ""}
+      ${clubs.length ? html`<section class="section narrow"><h2>Clubs you've joined</h2>${clubs.map(bizLink)}</section>` : ""}
+      ${pending.length ? html`<section class="section narrow"><h2>Waiting for approval</h2>${pending.map(bizLink)}</section>` : ""}
+      ${following.length ? html`<section class="section narrow"><h2>Following</h2>${following.map(bizLink)}</section>` : ""}
       <section class="section narrow">
         <h2>Your name</h2>
         <form class="form" data-name-form novalidate>
@@ -65,7 +87,8 @@ export async function profileView() {
         </form>
       </section>
       <section class="section narrow">
-        ${p.role === "admin" ? "" : html`<a class="bizrow" href="#/shop"><span class="avatar" aria-hidden="true">${icon("store", 20)}</span>
+        ${p.role === "admin" ? html`<a class="bizrow" href="#/admin/reports"><span class="avatar" aria-hidden="true">${icon("shield", 20)}</span>
+          <span><strong>Review reports</strong><br><span class="muted small">Listings students have flagged</span></span></a>` : html`<a class="bizrow" href="#/shop"><span class="avatar" aria-hidden="true">${icon("store", 20)}</span>
           <span><strong>My shop</strong><br><span class="muted small">Manage your business, club and listings</span></span></a>`}
         <button class="btn btn--block btn--outline" type="button" data-logout>${icon("logout", 18)} Log out</button>
       </section>`,

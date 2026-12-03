@@ -2,10 +2,16 @@
 import { html, icon, starsFill, formatPrice, formatEventRange, formatLong, initials, toast, friendlyError, setBusy, $, $$ } from "../ui.js";
 import {
   getListing, getBusiness, categoryMap, getReviews, userName, saveReview, deleteReview, setListingStatus, session,
+  getRsvpInfo, setRsvp, getMyReport, submitReport, REPORT_REASONS,
 } from "../data.js";
 import { cover, typeLabel, heartButton, wireCommon, statusChip, emptyState } from "../components.js";
 import { navigate } from "../router.js";
 import { toDate } from "../ui.js";
+
+function goingText(n, ended) {
+  if (!n) return ended ? "" : "Be the first to say you're going.";
+  return `${n} ${ended ? "went" : "going"}`;
+}
 
 const looksLikeEmail = (s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s || "");
 
@@ -47,8 +53,12 @@ export async function listingView({ params }) {
       action: html`<a class="btn btn--primary" href="#/discover">Back to Discover</a>`,
     }) };
   }
-  const [business, categories, reviews] = await Promise.all([
+  const isEventListing = listing.type === "event";
+  const canReport = listing.owner_id !== me && listing.status === "active";
+  const [business, categories, reviews, rsvp, myReport] = await Promise.all([
     getBusiness(listing.business_id).catch(() => null), categoryMap(), getReviews(listing.id).catch(() => []),
+    isEventListing ? getRsvpInfo(listing.id).catch(() => ({ count: 0, mine: false })) : null,
+    canReport ? getMyReport(listing.id).catch(() => null) : null,
   ]);
   const names = await Promise.all(reviews.map((r) => userName(r.user_id)));
   const isOwner = listing.owner_id === me;
@@ -80,6 +90,7 @@ export async function listingView({ params }) {
               : html`<span class="muted">No reviews yet</span>`}
           </p>
           <p class="detail__price">${formatPrice(listing.price)}</p>
+          ${rsvp ? html`<p class="muted" data-going>${goingText(rsvp.count, ended)}</p>` : ""}
 
           <ul class="facts">
             ${isEvent ? html`<li>${icon("calendar", 18)}<span>${formatEventRange(listing.event_start, listing.event_end)}</span></li>` : ""}
@@ -89,6 +100,8 @@ export async function listingView({ params }) {
           </ul>
 
           <div class="actions">
+            ${rsvp && !ended && listing.status === "active" ? html`<button type="button" class="btn ${rsvp.mine ? "" : "btn--primary"}" data-rsvp aria-pressed="${rsvp.mine ? "true" : "false"}">
+              ${rsvp.mine ? html`${icon("check", 18)} You're going` : html`${icon("calendar", 18)} I'm going`}</button>` : ""}
             ${heartButton(listing.id, "heart--btn")}
             ${isOwner ? html`<a class="btn" href="#/shop/listing/${listing.id}/edit">${icon("edit", 18)} Edit listing</a>` : ""}
             ${isAdmin && !isOwner ? html`<button type="button" class="btn ${listing.status === "removed" ? "" : "btn--danger"}" data-admin-toggle>
@@ -124,7 +137,25 @@ export async function listingView({ params }) {
         ${reviews.length
           ? html`<ul class="reviews">${reviews.map((r, i) => reviewItem(r, names[i], r.user_id === me, isAdmin))}</ul>`
           : html`<p class="muted">Be the first to review this.</p>`}
-      </section>`,
+      </section>
+
+      ${canReport ? html`
+        <section class="section">
+          ${myReport ? html`<p class="muted small">${icon("shield", 16)} You reported this listing. An admin will take a look.</p>` : html`
+            <details class="report">
+              <summary>${icon("shield", 16)} Report this listing</summary>
+              <form class="form" data-report-form novalidate>
+                <div class="field"><label for="reason">What's wrong?</label>
+                  <select id="reason" name="reason">
+                    ${Object.entries(REPORT_REASONS).map(([k, label]) => html`<option value="${k}">${label}</option>`)}
+                  </select></div>
+                <div class="field"><label for="details">Details <span class="muted" data-details-hint>(optional)</span></label>
+                  <textarea id="details" name="details" rows="3" maxlength="1000" placeholder="Tell the admins what you saw."></textarea></div>
+                <p class="form__error" data-error role="alert" hidden></p>
+                <button class="btn btn--danger" type="submit">Send report</button>
+              </form>
+            </details>`}
+        </section>` : ""}`,
     mount(root) {
       wireCommon(root);
       const refresh = () => navigate(`/listing/${listing.id}`);
@@ -153,6 +184,46 @@ export async function listingView({ params }) {
         try { await deleteReview(listing.id, b.dataset.delReview); toast("Review deleted"); refresh(); }
         catch (ex) { toast(friendlyError(ex), "error"); }
       }));
+
+      const rsvpBtn = $("[data-rsvp]", root);
+      if (rsvpBtn) rsvpBtn.addEventListener("click", async () => {
+        const next = rsvpBtn.getAttribute("aria-pressed") !== "true";
+        rsvpBtn.disabled = true;
+        try {
+          await setRsvp(listing.id, next);
+          rsvp.mine = next;
+          rsvp.count += next ? 1 : -1;
+          rsvpBtn.setAttribute("aria-pressed", String(next));
+          rsvpBtn.classList.toggle("btn--primary", !next);
+          rsvpBtn.innerHTML = next ? `${icon("check", 18)} You're going` : `${icon("calendar", 18)} I'm going`;
+          $("[data-going]", root).textContent = goingText(rsvp.count, false);
+          toast(next ? "You're on the list" : "RSVP cancelled");
+        } catch (ex) { toast(friendlyError(ex), "error"); }
+        rsvpBtn.disabled = false;
+      });
+
+      const report = $("[data-report-form]", root);
+      if (report) {
+        const hint = $("[data-details-hint]", report);
+        report.reason.addEventListener("change", () => {
+          hint.textContent = report.reason.value === "other" ? "(required)" : "(optional)";
+        });
+        report.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const err = $("[data-error]", report);
+          const reason = report.reason.value;
+          const details = report.details.value.trim();
+          if (reason === "other" && !details) { err.textContent = "Please tell us what's wrong."; err.hidden = false; return; }
+          err.hidden = true;
+          const btn = $("button[type=submit]", report);
+          setBusy(btn, true, "Sending…");
+          try {
+            await submitReport(listing.id, reason, details);
+            toast("Thanks. An admin will review it.");
+            refresh();
+          } catch (ex) { err.textContent = friendlyError(ex); err.hidden = false; setBusy(btn, false); }
+        });
+      }
 
       const toggle = $("[data-admin-toggle]", root);
       if (toggle) toggle.addEventListener("click", async () => {
