@@ -1,7 +1,7 @@
 // Bento: starts the app, watches the sign-in state, and shows the right page.
 import { auth, onAuthStateChanged, IS_LOCAL } from "./fb.js";
 import { ensureProfile } from "./auth.js";
-import { session, loadFavorites, invalidate } from "./data.js";
+import { session, loadFavorites, invalidate, startInbox, stopInbox, onInbox, unreadCount } from "./data.js";
 import { html, icon, initials, friendlyError, $ } from "./ui.js";
 import { parseHash, navigate, compile } from "./router.js";
 import { skeletonGrid, emptyState } from "./components.js";
@@ -13,6 +13,7 @@ import { savedView, profileView } from "./views/saved.js";
 import { shopView } from "./views/shop.js";
 import { businessFormView, listingFormView } from "./views/forms.js";
 import { reportsView } from "./views/admin.js";
+import { inboxView, threadView } from "./views/messages.js";
 
 // access: "public" (signed out only), "verify" (signed in, not yet verified), "app" (verified)
 const ROUTES = [
@@ -31,6 +32,8 @@ const ROUTES = [
   ["/shop/listing/new", listingFormView, "app", "shop"],
   ["/shop/listing/:id/edit", listingFormView, "app", "shop"],
   ["/admin/reports", reportsView, "app", "profile"],
+  ["/messages", inboxView, "app", "messages"],
+  ["/messages/:id", threadView, "app", "messages"],
 ].map(([pattern, view, access, nav]) => ({ match: compile(pattern), view, access, nav }));
 
 const NAV = [
@@ -45,6 +48,7 @@ const app = document.getElementById("app");
 let authReady = false;
 let renderToken = 0;
 let shellFor = null; // which user the page frame was drawn for
+let inboxFor = null; // which user the live message list is running for
 
 function shell(active) {
   const name = session.profile?.name || "";
@@ -56,6 +60,8 @@ function shell(active) {
         <nav class="topnav" aria-label="Main">
           ${NAV.map(([id, label, , path]) => html`<a href="#${path}" data-nav="${id}" ${id === active ? 'aria-current="page"' : ""}>${label}</a>`)}
         </nav>
+        <a class="iconbtn topbar__msg" href="#/messages" aria-label="Messages" data-msg-link>
+          ${icon("message", 22)}<span class="badge" data-msg-badge hidden></span></a>
         <a class="avatar avatar--sm topbar__me" href="#/profile" aria-label="Your profile"><span data-me-initials>${initials(name)}</span></a>
       </div>
     </header>
@@ -64,6 +70,19 @@ function shell(active) {
       ${NAV.map(([id, label, ic, path]) => html`<a href="#${path}" data-nav="${id}" ${id === active ? 'aria-current="page"' : ""}>${icon(ic, 22)}<span>${label}</span></a>`)}
     </nav>`;
 }
+
+// Shows how many chats have something new for me.
+function updateBadge() {
+  const n = session.user ? unreadCount() : 0;
+  document.querySelectorAll("[data-msg-badge]").forEach((el) => {
+    el.textContent = n > 9 ? "9+" : String(n);
+    el.hidden = n === 0;
+  });
+  document.querySelectorAll("[data-msg-link]").forEach((a) => {
+    a.setAttribute("aria-label", n ? `Messages, ${n} unread` : "Messages");
+  });
+}
+onInbox(updateBadge);
 
 function setActive(active) {
   document.querySelectorAll("[data-nav]").forEach((a) => {
@@ -100,6 +119,12 @@ async function render() {
     return navigate("/discover", { replace: true });
   }
 
+  // Chats update live (and drive the unread badge) once someone is verified.
+  if (verified && inboxFor !== session.user.uid) {
+    inboxFor = session.user.uid;
+    startInbox();
+  }
+
   // Page frame
   const bare = !found || found.access !== "app";
   if (bare) {
@@ -107,6 +132,7 @@ async function render() {
   } else if (shellFor !== session.user.uid || !$("#main")) {
     app.innerHTML = shell(found.nav);
     shellFor = session.user.uid;
+    updateBadge();
   } else {
     setActive(found.nav);
   }
@@ -155,6 +181,9 @@ onAuthStateChanged(auth, async (user) => {
     if (user) {
       await ensureProfile(user);
       if (user.emailVerified) await loadFavorites(user.uid).catch(() => {});
+    } else {
+      stopInbox();
+      inboxFor = null;
     }
   } catch (err) {
     console.error(err);

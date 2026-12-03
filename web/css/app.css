@@ -331,3 +331,35 @@ select, input, textarea { font-family: var(--font-body); }
 .report summary { cursor: pointer; font-weight: 700; display: flex; align-items: center; gap: 8px; color: var(--sesame); }
 .report[open] summary { margin-bottom: 12px; }
 .reports { display: grid; gap: 4px; }
+
+/* ---- Messages ---- */
+.topbar__msg { margin-left: auto; position: relative; }
+.topbar__me { margin-left: 8px; }
+.badge { position: absolute; top: 2px; right: 0; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
+  background: var(--error); color: #fff; font-size: .7rem; font-weight: 700; display: grid; place-items: center; line-height: 1; }
+.badge[hidden] { display: none; }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--nori); flex: none; }
+.convlist .rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.convrow { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--divider); border-radius: var(--r-md);
+  background: var(--tray); color: inherit; }
+.convrow:hover { text-decoration: none; border-color: var(--nori); }
+.convrow__main { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.convrow__top { display: flex; justify-content: space-between; gap: 8px; }
+.convrow__preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--sesame); }
+.convrow--unread .convrow__preview { color: var(--ink); font-weight: 700; }
+.chathead { display: flex; align-items: center; gap: 12px; margin: 8px 0 16px; }
+.chathead__name { font-size: 1.25rem; margin: 0; }
+.chat { list-style: none; margin: 0; padding: 0 0 16px; display: flex; flex-direction: column; gap: 8px; min-height: 30vh; }
+.chat__hint { text-align: center; padding: 24px 0; }
+.bubble { max-width: min(80%, 520px); padding: 10px 14px; border-radius: 18px 18px 18px 6px; background: var(--tray);
+  border: 1px solid var(--divider); align-self: flex-start; display: grid; gap: 2px; }
+.bubble--me { align-self: flex-end; background: var(--nori); color: #fff; border-color: var(--nori); border-radius: 18px 18px 6px 18px; }
+.bubble__text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.bubble__time { font-size: .72rem; opacity: .7; justify-self: end; }
+.composer { position: sticky; bottom: 0; display: flex; gap: 8px; align-items: flex-end; padding: 12px 0; background: var(--rice); }
+.composer textarea { flex: 1; resize: none; min-height: 44px; max-height: 140px; padding: 10px 14px; border-radius: var(--r-md);
+  border: 1px solid var(--divider); background: var(--tray); color: var(--ink); font: inherit; }
+@media (max-width: 760px) {
+  .composer { bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); }
+}
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

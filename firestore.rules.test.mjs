@@ -16,7 +16,7 @@ import {
 import {
   doc, getDoc, setDoc, updateDoc, deleteDoc,
   collection, query, where, getDocs,
-  serverTimestamp, Timestamp,
+  serverTimestamp, Timestamp, writeBatch,
 } from "firebase/firestore";
 
 let testEnv;
@@ -112,6 +112,53 @@ function newReport(user, overrides = {}) {
     status: "open", reviewed_by: null, resolution: null, created_at: serverTimestamp(),
     ...overrides,
   };
+}
+
+// ---------- Messaging helpers ----------
+// BOB chats with CLUB (the owner of clubOrg); the conversation ID is clubOrg_bob.
+function newConversation(user, overrides = {}) {
+  return {
+    participant_ids: [user.uid, CLUB.uid], business_id: "clubOrg", listing_id: null,
+    last_message: "Hi! Is this still open?", last_message_at: serverTimestamp(), unread_by: [CLUB.uid],
+    ...overrides,
+  };
+}
+
+function newMessage(user, overrides = {}) {
+  return { sender_id: user.uid, text: "Hi! Is this still open?", created_at: serverTimestamp(), ...overrides };
+}
+
+// Starts a chat the way the app does: the conversation and its first message in one batch.
+function startChat(user, convOverrides = {}, msgOverrides = {}, convId = `clubOrg_${user.uid}`) {
+  const db = as(user);
+  const batch = writeBatch(db);
+  batch.set(doc(db, "conversations", convId), newConversation(user, convOverrides));
+  batch.set(doc(db, "conversations", convId, "messages", "m1"), newMessage(user, msgOverrides));
+  return batch.commit();
+}
+
+// An existing chat between BOB and CLUB with one message from BOB (CLUB has it unread).
+async function seedChat(overrides = {}) {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await setDoc(doc(db, "conversations", "clubOrg_bob"), newConversation(BOB, overrides));
+    await setDoc(doc(db, "conversations", "clubOrg_bob", "messages", "m1"), newMessage(BOB));
+  });
+}
+
+let messageCount = 1;
+
+// A reply or follow-up in an existing chat: update the conversation and add the message together.
+function sendMessage(user, text = "Yes, come by at 6!", convOverrides = {}, msgOverrides = {}) {
+  const db = as(user);
+  const other = user.uid === BOB.uid ? CLUB.uid : BOB.uid;
+  const batch = writeBatch(db);
+  batch.update(doc(db, "conversations", "clubOrg_bob"), {
+    last_message: text, last_message_at: serverTimestamp(), unread_by: [other], ...convOverrides,
+  });
+  batch.set(doc(db, "conversations", "clubOrg_bob", "messages", `m${++messageCount}`),
+    newMessage(user, { text, ...msgOverrides }));
+  return batch.commit();
 }
 
 // Writes a favorite or review directly, with rules turned off, so a test can start from one.
@@ -815,11 +862,186 @@ describe("reports", () => {
   });
 });
 
+// ---------- conversations ----------
+describe("conversations", () => {
+  test("a student can start a chat with a club owner (conversation + first message)", async () => {
+    await assertSucceeds(startChat(BOB));
+  });
+
+  test("a chat can start from a listing of that business", async () => {
+    await assertSucceeds(startChat(BOB, { listing_id: "eventListing" }));
+  });
+
+  test("the listing must belong to the same business", async () => {
+    await assertFails(startChat(BOB, { listing_id: "activeListing" }));
+    await assertFails(startChat(BOB, { listing_id: "nope" }));
+  });
+
+  test("the other person must be the real owner of the business", async () => {
+    await assertFails(startChat(BOB, { participant_ids: [BOB.uid, ALICE.uid] }));
+    await assertFails(startChat(BOB, { participant_ids: [BOB.uid, ALICE.uid], unread_by: [ALICE.uid] }));
+  });
+
+  test("you cannot start a chat with yourself, or as someone else", async () => {
+    await assertFails(startChat(CLUB, { participant_ids: [CLUB.uid, CLUB.uid], unread_by: [CLUB.uid] }));
+    await assertFails(startChat(BOB, { participant_ids: [ALICE.uid, CLUB.uid] }, {}, "clubOrg_alice"));
+  });
+
+  test("the doc ID must be business_starter", async () => {
+    await assertFails(startChat(BOB, {}, {}, "random-id"));
+    await assertFails(startChat(BOB, {}, {}, "clubOrg_club"));
+  });
+
+  test("cannot chat with a suspended business or one that doesn't exist", async () => {
+    await assertFails(startChat(BOB, { business_id: "suspendedBiz", participant_ids: [BOB.uid, ALICE.uid], unread_by: [ALICE.uid] },
+      {}, "suspendedBiz_bob"));
+    await assertFails(startChat(BOB, { business_id: "nope" }, {}, "nope_bob"));
+  });
+
+  test("the first conversation must mark only the owner as unread, with the server time", async () => {
+    await assertFails(startChat(BOB, { unread_by: [] }));
+    await assertFails(startChat(BOB, { unread_by: [BOB.uid] }));
+    await assertFails(startChat(BOB, { last_message_at: Timestamp.fromDate(new Date("2020-01-01")) }));
+  });
+
+  test("the preview must be 1 to 200 characters, and no extra fields", async () => {
+    await assertFails(startChat(BOB, { last_message: "" }));
+    await assertFails(startChat(BOB, { last_message: "x".repeat(201) }));
+    await assertFails(startChat(BOB, { pinned: true }));
+  });
+
+  test("unverified and non-GSU accounts cannot start a chat", async () => {
+    const unverified = as(BOB, { email_verified: false });
+    await assertFails(setDoc(doc(unverified, "conversations", "clubOrg_bob"), newConversation(BOB)));
+    const outsider = { uid: "eve", email: "eve@gmail.com" };
+    await assertFails(setDoc(doc(as(outsider), "conversations", "clubOrg_eve"),
+      newConversation(outsider)));
+  });
+
+  test("only the two people in a chat can read it, not even an admin", async () => {
+    await seedChat();
+    await assertSucceeds(getDoc(doc(as(BOB), "conversations", "clubOrg_bob")));
+    await assertSucceeds(getDoc(doc(as(CLUB), "conversations", "clubOrg_bob")));
+    await assertFails(getDoc(doc(as(ALICE), "conversations", "clubOrg_bob")));
+    await assertFails(getDoc(doc(as(ADMIN), "conversations", "clubOrg_bob")));
+    await assertFails(getDoc(doc(as(BOB, { email_verified: false }), "conversations", "clubOrg_bob")));
+  });
+
+  test("you can list your own chats, but not someone else's", async () => {
+    await seedChat();
+    const mine = (u) => query(collection(as(u), "conversations"), where("participant_ids", "array-contains", u.uid));
+    await assertSucceeds(getDocs(mine(BOB)));
+    await assertSucceeds(getDocs(mine(CLUB)));
+    await assertFails(getDocs(query(collection(as(ALICE), "conversations"),
+      where("participant_ids", "array-contains", BOB.uid))));
+    await assertFails(getDocs(collection(as(ALICE), "conversations")));
+  });
+
+  test("either person can send a message (conversation update + message together)", async () => {
+    await seedChat();
+    await assertSucceeds(sendMessage(CLUB));
+    await assertSucceeds(sendMessage(BOB, "Great, see you then"));
+  });
+
+  test("sending must mark the other person (and only them) as unread", async () => {
+    await seedChat();
+    await assertFails(sendMessage(CLUB, "hi", { unread_by: [] }));
+    await assertFails(sendMessage(CLUB, "hi", { unread_by: [CLUB.uid] }));
+    await assertFails(sendMessage(CLUB, "hi", { unread_by: [BOB.uid, CLUB.uid] }));
+  });
+
+  test("sending cannot change who is in the chat or anything else", async () => {
+    await seedChat();
+    await assertFails(sendMessage(CLUB, "hi", { participant_ids: [BOB.uid, ALICE.uid] }));
+    await assertFails(sendMessage(CLUB, "hi", { business_id: "aliceBiz" }));
+    await assertFails(sendMessage(CLUB, "hi", { listing_id: "eventListing" }));
+  });
+
+  test("an outsider cannot send into someone else's chat", async () => {
+    await seedChat();
+    await assertFails(sendMessage(ALICE, "hi", { unread_by: [BOB.uid] }));
+    await assertFails(sendMessage(ADMIN, "hi", { unread_by: [BOB.uid] }));
+  });
+
+  test("a participant can mark the chat as read", async () => {
+    await seedChat();
+    await assertSucceeds(updateDoc(doc(as(CLUB), "conversations", "clubOrg_bob"), { unread_by: [] }));
+  });
+
+  test("marking read can only remove yourself from the unread list", async () => {
+    await seedChat();
+    await assertFails(updateDoc(doc(as(CLUB), "conversations", "clubOrg_bob"), { unread_by: [CLUB.uid, BOB.uid] }));
+    await assertFails(updateDoc(doc(as(BOB), "conversations", "clubOrg_bob"), { unread_by: [] }));
+    await assertFails(updateDoc(doc(as(CLUB), "conversations", "clubOrg_bob"), { unread_by: [BOB.uid] }));
+    await assertFails(updateDoc(doc(as(ALICE), "conversations", "clubOrg_bob"), { unread_by: [] }));
+  });
+
+  test("chats cannot be deleted", async () => {
+    await seedChat();
+    await assertFails(deleteDoc(doc(as(BOB), "conversations", "clubOrg_bob")));
+    await assertFails(deleteDoc(doc(as(CLUB), "conversations", "clubOrg_bob")));
+    await assertFails(deleteDoc(doc(as(ADMIN), "conversations", "clubOrg_bob")));
+  });
+});
+
+// ---------- messages ----------
+describe("messages", () => {
+  test("only the two people in a chat can read its messages", async () => {
+    await seedChat();
+    const messages = (u) => collection(as(u), "conversations", "clubOrg_bob", "messages");
+    await assertSucceeds(getDocs(messages(BOB)));
+    await assertSucceeds(getDocs(messages(CLUB)));
+    await assertFails(getDocs(messages(ALICE)));
+    await assertFails(getDocs(messages(ADMIN)));
+    await assertFails(getDoc(doc(as(ALICE), "conversations", "clubOrg_bob", "messages", "m1")));
+  });
+
+  test("a message must be written together with the conversation update", async () => {
+    await seedChat();
+    await assertFails(setDoc(doc(as(CLUB), "conversations", "clubOrg_bob", "messages", "m2"), newMessage(CLUB)));
+  });
+
+  test("the sender must be you", async () => {
+    await seedChat();
+    await assertFails(sendMessage(CLUB, "hi", {}, { sender_id: BOB.uid }));
+  });
+
+  test("text must be 1 to 2000 characters", async () => {
+    await seedChat();
+    await assertFails(sendMessage(CLUB, "ok", {}, { text: "" }));
+    await assertFails(sendMessage(CLUB, "ok", {}, { text: "x".repeat(2001) }));
+    await assertSucceeds(sendMessage(CLUB, "ok", {}, { text: "x".repeat(2000) }));
+  });
+
+  test("no extra fields, and created_at must be the server time", async () => {
+    await seedChat();
+    await assertFails(sendMessage(CLUB, "ok", {}, { read: true }));
+    await assertFails(sendMessage(CLUB, "ok", {}, { created_at: Timestamp.fromDate(new Date("2020-01-01")) }));
+  });
+
+  test("an outsider cannot add a message to someone else's chat", async () => {
+    await seedChat();
+    const db = as(ALICE);
+    const batch = writeBatch(db);
+    batch.update(doc(db, "conversations", "clubOrg_bob"),
+      { last_message: "hi", last_message_at: serverTimestamp(), unread_by: [BOB.uid] });
+    batch.set(doc(db, "conversations", "clubOrg_bob", "messages", "m2"), newMessage(ALICE));
+    await assertFails(batch.commit());
+  });
+
+  test("messages cannot be edited or deleted", async () => {
+    await seedChat();
+    await assertFails(updateDoc(doc(as(BOB), "conversations", "clubOrg_bob", "messages", "m1"), { text: "edited" }));
+    await assertFails(deleteDoc(doc(as(BOB), "conversations", "clubOrg_bob", "messages", "m1")));
+    await assertFails(deleteDoc(doc(as(ADMIN), "conversations", "clubOrg_bob", "messages", "m1")));
+  });
+});
+
 // ---------- everything else ----------
 describe("collections without rules yet", () => {
   test("are locked", async () => {
-    await assertFails(setDoc(doc(as(BOB), "conversations", "c1"), { participant_ids: [BOB.uid, ALICE.uid] }));
     await assertFails(getDoc(doc(as(BOB), "orders", "o1")));
     await assertFails(setDoc(doc(as(BOB), "notifications", "n1"), { user_id: BOB.uid }));
+    await assertFails(setDoc(doc(as(BOB), "users", BOB.uid, "cart", "activeListing"), { listing_id: "activeListing" }));
   });
 });

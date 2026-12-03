@@ -2,7 +2,7 @@
 import { html, icon, initials, toast, friendlyError, $ } from "../ui.js";
 import {
   getBusiness, getBusinessListings, categoryMap, setBusinessStatus, session,
-  getFollowInfo, setFollow, getMembershipInfo, requestMembership, removeMembership,
+  getFollowInfo, setFollow, getMembershipInfo, requestMembership, removeMembership, convId,
 } from "../data.js";
 import { listingCard, grid, emptyState, wireCommon, statusChip } from "../components.js";
 import { navigate } from "../router.js";
@@ -65,6 +65,7 @@ export async function businessView({ params }) {
             ${follow && !isOwner ? html`<button type="button" class="btn ${follow.mine ? "" : "btn--primary"}" data-follow aria-pressed="${follow.mine ? "true" : "false"}">
               ${follow.mine ? html`${icon("check", 18)} Following` : html`${icon("plus", 18)} Follow`}</button>` : ""}
             ${member && !isOwner ? membershipButton(member.mine) : ""}
+            ${social && !isOwner ? html`<a class="btn" href="#/messages/${convId(biz.id, me)}?biz=${biz.id}">${icon("message", 18)} Message</a>` : ""}
             ${isOwner ? html`<a class="btn" href="#/shop/business/${biz.id}/edit">${icon("edit", 18)} Edit profile</a>
               <a class="btn btn--primary" href="#/shop/listing/new?biz=${biz.id}">${icon("plus", 18)} Add listing</a>` : ""}
             ${isAdmin && !isOwner ? html`<button type="button" class="btn ${biz.status === "suspended" ? "" : "btn--danger"}" data-suspend>

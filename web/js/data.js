@@ -2,7 +2,7 @@
 // Queries only use filters that firestore.rules and firestore.indexes.json allow.
 import {
   db, collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, query, where,
-  orderBy, limit, serverTimestamp, Timestamp,
+  orderBy, limit, serverTimestamp, Timestamp, onSnapshot, writeBatch,
 } from "./fb.js";
 import { makeKeywords } from "./ui.js";
 
@@ -361,5 +361,94 @@ export async function getOpenReports() {
 export async function resolveReport(reportId, resolution) {
   await updateDoc(doc(db, "reports", reportId), {
     status: "resolved", reviewed_by: session.user.uid, resolution,
+  });
+}
+
+// ---- Messages (FR-9) ----------------------------------------------------------------
+// One chat per student per business. The doc ID is {business_id}_{starter_id} and
+// participant_ids is [starter, business owner]. A message is always written in the same
+// batch that updates the conversation, which is what the rules require.
+export const convId = (businessId, starterId) => `${businessId}_${starterId}`;
+
+const inbox = { list: [], unsub: null, listeners: new Set() };
+const emitInbox = () => inbox.listeners.forEach((fn) => fn(inbox.list));
+const newest = (a, b) => (b.last_message_at?.seconds ?? Infinity) - (a.last_message_at?.seconds ?? Infinity);
+
+// Keeps my conversations up to date for the inbox page and the unread badge.
+export function startInbox() {
+  stopInbox();
+  const uid = session.user.uid;
+  inbox.unsub = onSnapshot(
+    query(collection(db, "conversations"), where("participant_ids", "array-contains", uid)),
+    (snap) => { inbox.list = snap.docs.map(withId).sort(newest); emitInbox(); },
+    (err) => console.warn("Inbox:", err.code || err),
+  );
+}
+export function stopInbox() {
+  if (inbox.unsub) inbox.unsub();
+  inbox.unsub = null;
+  inbox.list = [];
+  emitInbox();
+}
+export function onInbox(fn) {
+  inbox.listeners.add(fn);
+  fn(inbox.list);
+  return () => inbox.listeners.delete(fn);
+}
+export function unreadCount(list = inbox.list) {
+  const me = session.user?.uid;
+  return list.filter((c) => (c.unread_by || []).includes(me)).length;
+}
+
+// Null when there is no chat yet (the rules answer "denied" for a chat that doesn't exist).
+export async function getConversation(id) {
+  try {
+    const snap = await getDoc(doc(db, "conversations", id));
+    return snap.exists() ? withId(snap) : null;
+  } catch (err) {
+    if (err.code === "permission-denied") return null;
+    throw err;
+  }
+}
+
+export function watchMessages(id, onData, onError) {
+  return onSnapshot(
+    query(collection(db, "conversations", id, "messages"), orderBy("created_at", "asc")),
+    (snap) => onData(snap.docs.map(withId)),
+    onError,
+  );
+}
+
+// Sends a message. Starts the chat when `conversation` is null. Returns the conversation id.
+export async function sendChatMessage({ conversation, business, listingId, text }) {
+  const me = session.user.uid;
+  const clean = text.trim();
+  if (!clean) return null;
+  const preview = clean.length > 200 ? `${clean.slice(0, 199)}…` : clean;
+  const id = conversation ? conversation.id : convId(business.id, me);
+  const batch = writeBatch(db);
+  if (conversation) {
+    const other = conversation.participant_ids.find((x) => x !== me);
+    batch.update(doc(db, "conversations", id), {
+      last_message: preview, last_message_at: serverTimestamp(), unread_by: [other],
+    });
+  } else {
+    batch.set(doc(db, "conversations", id), {
+      participant_ids: [me, business.owner_id], business_id: business.id, listing_id: listingId || null,
+      last_message: preview, last_message_at: serverTimestamp(), unread_by: [business.owner_id],
+    });
+  }
+  batch.set(doc(collection(db, "conversations", id, "messages")), {
+    sender_id: me, text: clean, created_at: serverTimestamp(),
+  });
+  await batch.commit();
+  return id;
+}
+
+export async function markRead(conversation) {
+  const me = session.user.uid;
+  if (!(conversation.unread_by || []).includes(me)) return;
+  await updateDoc(doc(db, "conversations", conversation.id), {
+    unread_by: conversation.unread_by.filter((x) => x !== me),
   });
 }
