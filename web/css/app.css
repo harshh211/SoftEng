@@ -333,7 +333,8 @@ select, input, textarea { font-family: var(--font-body); }
 .reports { display: grid; gap: 4px; }
 
 /* ---- Messages ---- */
-.topbar__msg { margin-left: auto; position: relative; }
+.topbar__cart { margin-left: auto; position: relative; }
+.topbar__msg { position: relative; }
 .topbar__me { margin-left: 8px; }
 .badge { position: absolute; top: 2px; right: 0; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
   background: var(--error); color: #fff; font-size: .7rem; font-weight: 700; display: grid; place-items: center; line-height: 1; }
@@ -363,3 +364,20 @@ select, input, textarea { font-family: var(--font-body); }
   .composer { bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); }
 }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* ---- Cart and orders ---- */
+.badge--nori { background: var(--nori); }
+.stepper { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--divider); border-radius: 999px; padding: 2px; }
+.stepper .iconbtn { width: 32px; height: 32px; font-size: 1.2rem; font-weight: 700; border-radius: 50%; }
+.stepper .iconbtn:disabled { opacity: .35; cursor: not-allowed; }
+.stepper__n { min-width: 24px; text-align: center; font-weight: 700; }
+.row__price { min-width: 64px; text-align: right; }
+.cartfoot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.orders { display: grid; gap: 4px; }
+.orderitems { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 6px; }
+.orderitems li { display: flex; justify-content: space-between; gap: 12px; }
+.orderrow { padding: 12px 0; border-top: 1px solid var(--divider); }
+.orderrow__head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.chip--pending { background: color-mix(in srgb, var(--tamago) 30%, transparent); color: var(--ink); }
+.chip--fulfilled { background: var(--nori-soft); color: var(--nori); }
+.chip--cancelled { background: var(--divider); color: var(--sesame); }

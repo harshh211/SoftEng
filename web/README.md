@@ -24,8 +24,9 @@ Anything you do on localhost only touches the emulators, never the real project.
 | Listing: details, save, reviews, RSVP to events, report, admin remove | `#/listing/:id` |
 | Business or club profile: follow, join a club, admin suspend | `#/business/:id` |
 | Saved | `#/saved` |
-| My shop: create business or club, add / edit / hide / delete listings and events, approve club members | `#/shop` |
+| My shop: create business or club, add / edit / hide / delete listings and events, approve club members, fulfil orders | `#/shop` |
 | Profile: change name, your events, clubs and follows, log out | `#/profile` |
+| Cart and checkout (simulated: pay the seller in person), My orders | `#/cart` `#/orders` |
 | Messages: inbox and chats with sellers and clubs, unread badge | `#/messages` `#/messages/:id` |
 | Admin: review reports, remove listings | `#/admin/reports` |
 
@@ -40,4 +41,4 @@ Anything you do on localhost only touches the emulators, never the real project.
 
 ## Not built yet (needs new Firestore rules first)
 
-Shopping cart and checkout, notifications, photo uploads.
+Online payments, notifications, photo uploads.

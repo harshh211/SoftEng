@@ -1,12 +1,14 @@
 // "My shop": the dashboard for owners and clubs (FR-2, FR-3, FR-7).
-import { html, icon, initials, formatPrice, formatEventRange, toast, friendlyError, $, $$ } from "../ui.js";
+import { html, icon, initials, formatPrice, formatLong, formatEventRange, toast, friendlyError, $, $$ } from "../ui.js";
 import {
   getMyBusinesses, getMyListings, categoryMap, setListingStatus, deleteListing, deleteBusiness, session,
   getMembershipsForOwner, decideMembership, removeMembership, userName,
+  getSellerOrders, setOrderStatus,
 } from "../data.js";
 import { pageHead, emptyState, statusChip } from "../components.js";
 import { typeLabel } from "../components.js";
 import { navigate } from "../router.js";
+import { orderItems } from "./orders.js";
 
 function listingRow(l) {
   return html`
@@ -45,11 +47,15 @@ function memberRow(m, name) {
 
 export async function shopView() {
   const uid = session.user.uid;
-  const [businesses, listings, categories, memberships] = await Promise.all([
+  const [businesses, listings, categories, memberships, orders] = await Promise.all([
     getMyBusinesses(uid), getMyListings(uid), categoryMap(), getMembershipsForOwner(uid).catch(() => []),
+    getSellerOrders(uid).catch(() => []),
   ]);
-  const names = new Map(await Promise.all([...new Set(memberships.map((m) => m.user_id))]
+  const names = new Map(await Promise.all([...new Set([...memberships.map((m) => m.user_id), ...orders.map((o) => o.buyer_id)])]
     .map(async (id) => [id, await userName(id)])));
+  const bizName = Object.fromEntries(businesses.map((b) => [b.id, b.name]));
+  const orderOrder = { pending: 0, fulfilled: 1, cancelled: 2 };
+  orders.sort((a, b) => orderOrder[a.status] - orderOrder[b.status]);
   const order = { pending: 0, approved: 1, rejected: 2 };
   const membersOf = (bizId) => memberships.filter((m) => m.business_id === bizId)
     .sort((a, b) => order[a.status] - order[b.status]);
@@ -61,6 +67,25 @@ export async function shopView() {
     html: html`
       ${pageHead("My shop", "Run a student business or a club. Everything you post shows up in Discover.",
         businesses.length ? html`<a class="btn" href="#/shop/business/new">${icon("plus", 18)} New business or club</a>` : "")}
+      ${orders.length ? html`
+        <section class="panel" data-orders>
+          <header class="panel__head"><div class="panel__title"><h2>Orders</h2>
+            <p class="muted small">${orders.filter((o) => o.status === "pending").length} waiting for you. Buyers pay you in person.</p></div></header>
+          ${orders.map((o) => html`
+            <article class="orderrow" data-order-id="${o.id}">
+              <div class="orderrow__head"><strong>${names.get(o.buyer_id)}</strong>
+                <span class="muted small">${bizName[o.business_id] || ""} · ${formatLong(o.created_at)}</span>${statusChip(o.status)}</div>
+              ${orderItems(o)}
+              <div class="panel__actions cartfoot">
+                <span>Total <strong>${formatPrice(o.total)}</strong></span>
+                ${o.status === "pending" ? html`
+                  <span class="row__actions">
+                    <button type="button" class="btn btn--small btn--primary" data-order-status="fulfilled" data-order="${o.id}">${icon("check", 16)} Mark fulfilled</button>
+                    <button type="button" class="btn btn--small" data-order-status="cancelled" data-order="${o.id}">Cancel</button>
+                  </span>` : ""}
+              </div>
+            </article>`)}
+        </section>` : ""}
       ${!businesses.length ? emptyState({
         title: "Start selling or promote your club",
         text: "Create a profile in a minute. Then add products, services or events.",
@@ -96,6 +121,13 @@ export async function shopView() {
         const next = b.dataset.status === "active" ? "hidden" : "active";
         try { await setListingStatus(b.dataset.toggle, next); toast(next === "hidden" ? "Listing hidden" : "Listing is live"); again(); }
         catch (err) { toast(friendlyError(err), "error"); }
+      }));
+      $$("[data-order-status]", root).forEach((b) => b.addEventListener("click", async () => {
+        const status = b.dataset.orderStatus;
+        if (status === "cancelled" && !confirm("Cancel this order?")) return;
+        b.disabled = true;
+        try { await setOrderStatus(b.dataset.order, status); toast(status === "fulfilled" ? "Marked as fulfilled" : "Order cancelled"); again(); }
+        catch (err) { toast(friendlyError(err), "error"); b.disabled = false; }
       }));
       $$("[data-decide]", root).forEach((b) => b.addEventListener("click", async () => {
         b.disabled = true;

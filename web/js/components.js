@@ -87,7 +87,7 @@ export function pageHead(title, sub, actions) {
 }
 
 export function statusChip(status) {
-  const label = { active: "Live", hidden: "Hidden", removed: "Removed by admin", suspended: "Suspended" }[status] || status;
+  const label = { active: "Live", hidden: "Hidden", removed: "Removed by admin", suspended: "Suspended", pending: "Pending", fulfilled: "Fulfilled", cancelled: "Cancelled" }[status] || status;
   return html`<span class="chip chip--${status}">${label}</span>`;
 }
 
