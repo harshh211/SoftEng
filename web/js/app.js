@@ -1,0 +1,170 @@
+// Bento: starts the app, watches the sign-in state, and shows the right page.
+import { auth, onAuthStateChanged, IS_LOCAL } from "./fb.js";
+import { ensureProfile } from "./auth.js";
+import { session, loadFavorites, invalidate } from "./data.js";
+import { html, icon, initials, friendlyError, $ } from "./ui.js";
+import { parseHash, navigate, compile } from "./router.js";
+import { skeletonGrid, emptyState } from "./components.js";
+import { loginView, signupView, verifyView } from "./views/auth.js";
+import { discoverView, eventsView } from "./views/discover.js";
+import { listingView } from "./views/listing.js";
+import { businessView } from "./views/business.js";
+import { savedView, profileView } from "./views/saved.js";
+import { shopView } from "./views/shop.js";
+import { businessFormView, listingFormView } from "./views/forms.js";
+
+// access: "public" (signed out only), "verify" (signed in, not yet verified), "app" (verified)
+const ROUTES = [
+  ["/login", loginView, "public"],
+  ["/signup", signupView, "public"],
+  ["/verify", verifyView, "verify"],
+  ["/discover", discoverView, "app", "discover"],
+  ["/events", eventsView, "app", "events"],
+  ["/saved", savedView, "app", "saved"],
+  ["/profile", profileView, "app", "profile"],
+  ["/listing/:id", listingView, "app", "discover"],
+  ["/business/:id", businessView, "app", "discover"],
+  ["/shop", shopView, "app", "shop"],
+  ["/shop/business/new", businessFormView, "app", "shop"],
+  ["/shop/business/:id/edit", businessFormView, "app", "shop"],
+  ["/shop/listing/new", listingFormView, "app", "shop"],
+  ["/shop/listing/:id/edit", listingFormView, "app", "shop"],
+].map(([pattern, view, access, nav]) => ({ match: compile(pattern), view, access, nav }));
+
+const NAV = [
+  ["discover", "Discover", "compass", "/discover"],
+  ["events", "Events", "calendar", "/events"],
+  ["saved", "Saved", "heart", "/saved"],
+  ["shop", "My shop", "store", "/shop"],
+  ["profile", "Profile", "user", "/profile"],
+];
+
+const app = document.getElementById("app");
+let authReady = false;
+let renderToken = 0;
+let shellFor = null; // which user the page frame was drawn for
+
+function shell(active) {
+  const name = session.profile?.name || "";
+  return html`
+    <header class="topbar">
+      <div class="topbar__inner">
+        <a class="brand" href="#/discover" aria-label="Bento home">
+          <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="brand__name">Bento</span></a>
+        <nav class="topnav" aria-label="Main">
+          ${NAV.map(([id, label, , path]) => html`<a href="#${path}" data-nav="${id}" ${id === active ? 'aria-current="page"' : ""}>${label}</a>`)}
+        </nav>
+        <a class="avatar avatar--sm topbar__me" href="#/profile" aria-label="Your profile"><span data-me-initials>${initials(name)}</span></a>
+      </div>
+    </header>
+    <main id="main" class="page" tabindex="-1"></main>
+    <nav class="tabbar" aria-label="Main">
+      ${NAV.map(([id, label, ic, path]) => html`<a href="#${path}" data-nav="${id}" ${id === active ? 'aria-current="page"' : ""}>${icon(ic, 22)}<span>${label}</span></a>`)}
+    </nav>`;
+}
+
+function setActive(active) {
+  document.querySelectorAll("[data-nav]").forEach((a) => {
+    if (a.dataset.nav === active) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  });
+}
+
+function pickRoute(path) {
+  for (const r of ROUTES) {
+    const params = r.match(path);
+    if (params) return { ...r, params };
+  }
+  return null;
+}
+
+async function render() {
+  if (!authReady) return;
+  const my = ++renderToken;
+  const { path, query } = parseHash();
+
+  // Which pages is this person allowed to see right now?
+  const signedIn = !!session.user;
+  const verified = signedIn && session.user.emailVerified && session.profile;
+  let found = pickRoute(path);
+
+  if (!signedIn) {
+    if (!found || found.access !== "public") return navigate("/login", { replace: true });
+  } else if (!verified) {
+    if (!found || found.access !== "verify") return navigate("/verify", { replace: true });
+  } else if (!found) {
+    if (path === "/" || path === "") return navigate("/discover", { replace: true });
+  } else if (found.access !== "app") {
+    return navigate("/discover", { replace: true });
+  }
+
+  // Page frame
+  const bare = !found || found.access !== "app";
+  if (bare) {
+    shellFor = null;
+  } else if (shellFor !== session.user.uid || !$("#main")) {
+    app.innerHTML = shell(found.nav);
+    shellFor = session.user.uid;
+  } else {
+    setActive(found.nav);
+  }
+
+  const host = bare ? app : $("#main");
+  if (!found) {
+    host.innerHTML = emptyState({
+      title: "Page not found", text: "That page doesn't exist.",
+      action: html`<a class="btn btn--primary" href="#/discover">Go to Discover</a>`,
+    });
+    return;
+  }
+
+  if (!bare) host.innerHTML = html`<div class="loading">${skeletonGrid(6)}</div>`;
+
+  try {
+    const view = await found.view({ params: found.params, query });
+    if (my !== renderToken) return; // the person already went somewhere else
+    document.title = `${view.title} · Bento`;
+    host.innerHTML = view.html;
+    if (view.mount) view.mount(host);
+    window.scrollTo(0, 0);
+    if (!bare) host.focus({ preventScroll: true });
+  } catch (err) {
+    if (my !== renderToken) return;
+    console.error(err);
+    const target = bare ? app : host;
+    target.innerHTML = emptyState({
+      title: "Something went wrong",
+      text: friendlyError(err),
+      action: html`<button class="btn btn--primary" type="button" data-retry>Try again</button>`,
+    });
+    target.querySelector("[data-retry]")?.addEventListener("click", () => render());
+  }
+}
+
+window.addEventListener("hashchange", render);
+
+onAuthStateChanged(auth, async (user) => {
+  try {
+    session.user = user;
+    session.profile = null;
+    session.favorites = new Set();
+    invalidate();
+    shellFor = null;
+    if (user) {
+      await ensureProfile(user);
+      if (user.emailVerified) await loadFavorites(user.uid).catch(() => {});
+    }
+  } catch (err) {
+    console.error(err);
+  }
+  authReady = true;
+  // After logging in or out, start from a sensible page.
+  const { path } = parseHash();
+  let target = null;
+  if (!user && path !== "/signup") target = "/login";
+  else if (user && ["/login", "/signup", "/", ""].includes(path)) target = user.emailVerified ? "/discover" : "/verify";
+  if (target && target !== path) navigate(target, { replace: true });
+  else render();
+});
+
+if (IS_LOCAL) console.info("Bento is using the local Firebase emulators.");

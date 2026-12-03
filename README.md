@@ -17,7 +17,7 @@ Your student community, in one place. Bento is a Georgia State University web ap
 
 ## Project layout
 
-- js/firebase-config.js: Firebase setup, exports auth and db. On localhost it connects to the emulators.
+- web/js/fb.js: Firebase setup, exports auth and db. On localhost it connects to the emulators.
 - firestore.rules: Firestore security rules
 - firestore.indexes.json: Firestore composite indexes
 - firebase.json and .firebaserc: Firebase project settings (project ID: optic-d2702)
@@ -43,9 +43,9 @@ You need Node 22. If `node -v` shows another version, run this in the terminal f
 
         node scripts/seed.mjs
 
-4. Terminal 3, serve the app, then open http://localhost:5500/profile.html:
+4. Terminal 3, serve the app, then open http://localhost:5500:
 
-        python3 -m http.server 5500
+        python3 -m http.server 5500 -d web
 
 Notes:
 

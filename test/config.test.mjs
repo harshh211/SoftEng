@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 
 test("Firebase config points at the optic-d2702 project", () => {
-  assert.match(read("js/firebase-config.js"), /projectId:\s*["']optic-d2702["']/);
+  assert.match(read("web/js/fb.js"), /projectId:\s*["']optic-d2702["']/);
 });
 
 test("rules only let verified @student.gsu.edu / @gsu.edu accounts in", () => {
