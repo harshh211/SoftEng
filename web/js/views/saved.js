@@ -9,6 +9,7 @@ import { logOut } from "../auth.js";
 import { updateProfile, auth } from "../fb.js";
 import { resizeImage, AVATAR } from "../photos.js";
 import { navigate } from "../router.js";
+import { currentTheme, toggleTheme } from "../theme.js";
 
 export async function savedView() {
   const favs = await loadFavorites(session.user.uid);
@@ -90,6 +91,11 @@ export async function profileView() {
           <span><strong>My orders</strong><br><span class="muted small">Orders you placed with sellers</span></span></a>
       </section>
       <section class="section narrow">
+        <h2>Appearance</h2>
+        <button class="btn btn--block" type="button" data-theme-switch aria-pressed="${currentTheme() === "dark" ? "true" : "false"}">
+          ${icon(currentTheme() === "dark" ? "sun" : "moon", 18)} ${currentTheme() === "dark" ? "Switch to light mode" : "Switch to dark mode"}</button>
+      </section>
+      <section class="section narrow">
         <h2>Your name</h2>
         <form class="form" data-name-form novalidate>
           <div class="field"><label for="name">Display name</label>
@@ -123,6 +129,13 @@ export async function profileView() {
         } catch (ex) { err.textContent = friendlyError(ex); err.hidden = false; }
         setBusy(btn, false);
       });
+      const themeBtn = $("[data-theme-switch]", root);
+      const paintSwitch = () => {
+        const dark = currentTheme() === "dark";
+        themeBtn.innerHTML = `${icon(dark ? "sun" : "moon", 18)} ${dark ? "Switch to light mode" : "Switch to dark mode"}`;
+        themeBtn.setAttribute("aria-pressed", dark ? "true" : "false");
+      };
+      themeBtn.addEventListener("click", () => { toggleTheme(); paintSwitch(); });
       const fileInput = $("[data-avatar-input]", root);
       $("[data-avatar-add]", root).addEventListener("click", () => fileInput.click());
       fileInput.addEventListener("change", async () => {

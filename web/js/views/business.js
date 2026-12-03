@@ -4,7 +4,7 @@ import {
   getBusiness, getBusinessListings, categoryMap, setBusinessStatus, session,
   getFollowInfo, setFollow, getMembershipInfo, requestMembership, removeMembership, convId,
 } from "../data.js";
-import { listingCard, grid, emptyState, wireCommon, statusChip } from "../components.js";
+import { listingCard, grid, emptyState, wireCommon, statusChip, art } from "../components.js";
 import { navigate } from "../router.js";
 
 const looksLikeEmail = (s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s || "");
@@ -47,6 +47,7 @@ export async function businessView({ params }) {
     html: html`
       <a class="backlink" href="#/discover">${icon("back", 18)} Back</a>
       ${biz.status === "suspended" ? html`<div class="banner banner--warn">${statusChip("suspended")} This profile is suspended. Only the owner and admins can see it.</div>` : ""}
+      <div class="bizbanner">${art(biz.id)}</div>
       <header class="bizhead">
         <span class="avatar avatar--xl" aria-hidden="true">${initials(biz.name)}</span>
         <div class="bizhead__main">
