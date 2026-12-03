@@ -14,8 +14,8 @@ npx firebase emulators:start --project optic-d2702
 # Terminal 2: load the sample data
 node scripts/seed.mjs
 
-# Terminal 3 (optional): serve the app, then open http://localhost:5500/profile.html
-python3 -m http.server 5500
+# Terminal 3 (optional): serve the app, then open http://localhost:5500
+python3 -m http.server 5500 -d web
 ```
 
 Notes:
