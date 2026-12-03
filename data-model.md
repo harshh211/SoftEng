@@ -213,7 +213,7 @@ To list a user's favorites, query `where("user_id", "==", uid)`.
 Rules: a verified student can save an existing listing as themselves, and can read and remove only
 their own favorites. A favorite can't be edited, only removed.
 
-### `reports/{report_id}` ⬜
+### `reports/{report_id}` ✅
 
 | Field | Type | Notes |
 |---|---|---|
@@ -226,18 +226,21 @@ their own favorites. A favorite can't be edited, only removed.
 | `resolution` | string \| null | `removed` · `dismissed` |
 | `created_at` | timestamp | |
 
-Only the reporter and admins can read a report.
+Doc ID is `{reporter_id}_{listing_id}`: one report per person per listing. You can't report your
+own listing. Only the reporter and admins can read a report. An admin closes it by setting
+`status: "resolved"`, `reviewed_by` and `resolution`; a closed report can't be reopened.
 
 ---
 
 ## New collections (not in the ERD yet)
 
-### `rsvps/{rsvp_id}` ⬜
+### `rsvps/{rsvp_id}` ✅
 
 Doc ID `{listing_id}_{user_id}` (FR-7.3). Fields: `listing_id`, `user_id`, `created_at`.
-Keep an `rsvp_count` on the event listing if the page shows "23 going".
+Only active events can be RSVP'd to. Any verified student can read RSVPs, so the event page
+counts them with a `where("listing_id", "==", id)` query instead of keeping an `rsvp_count`.
 
-### `memberships/{membership_id}` ⬜
+### `memberships/{membership_id}` ✅
 
 Doc ID `{business_id}_{user_id}`. Covers "Request club membership" and "Review and approve club
 membership requests" (FR-10).
@@ -245,6 +248,7 @@ membership requests" (FR-10).
 | Field | Type | Notes |
 |---|---|---|
 | `business_id` | string | Must have `type == "organization"` |
+| `owner_id` | string | Copy of the organization's owner, so the owner can query `where("owner_id", "==", uid)` |
 | `user_id` | string | |
 | `status` | string | `pending` · `approved` · `rejected` |
 | `requested_at` | timestamp | |
@@ -253,7 +257,7 @@ membership requests" (FR-10).
 A user creates a `pending` request. Only the organization's owner can approve or reject it.
 "Organizations I've joined" (FR-10.2) queries `user_id == uid` and `status == "approved"`.
 
-### `follows/{follow_id}` ⬜
+### `follows/{follow_id}` ✅
 
 Doc ID `{user_id}_{business_id}`. Covers "Connect with / follow profiles". Fields: `user_id`,
 `business_id`, `created_at`.

@@ -21,11 +21,12 @@ Anything you do on localhost only touches the emulators, never the real project.
 | Log in, sign up (GSU email only), verify email | `#/login` `#/signup` `#/verify` |
 | Discover: search, category, type, seller, price, sort, "Picked for you" | `#/discover` |
 | Events: upcoming and past | `#/events` |
-| Listing: details, save, reviews, admin remove | `#/listing/:id` |
-| Business or club profile, admin suspend | `#/business/:id` |
+| Listing: details, save, reviews, RSVP to events, report, admin remove | `#/listing/:id` |
+| Business or club profile: follow, join a club, admin suspend | `#/business/:id` |
 | Saved | `#/saved` |
-| My shop: create business or club, add / edit / hide / delete listings and events | `#/shop` |
-| Profile: change name, log out | `#/profile` |
+| My shop: create business or club, add / edit / hide / delete listings and events, approve club members | `#/shop` |
+| Profile: change name, your events, clubs and follows, log out | `#/profile` |
+| Admin: review reports, remove listings | `#/admin/reports` |
 
 ## Folder map
 
@@ -38,4 +39,4 @@ Anything you do on localhost only touches the emulators, never the real project.
 
 ## Not built yet (needs new Firestore rules first)
 
-RSVP, club membership requests, messaging, reports, shopping cart and checkout, notifications, photo uploads.
+Messaging, shopping cart and checkout, notifications, photo uploads.

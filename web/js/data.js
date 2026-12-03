@@ -259,3 +259,107 @@ export async function recommendedFor(allListings) {
     .filter((l) => l.type !== "event" || (l.event_start?.toDate?.() ?? new Date(0)) >= new Date())
     .slice(0, 6);
 }
+
+// ---- RSVPs (FR-7.3) ---------------------------------------------------------------
+// Doc ID is {listing_id}_{user_id}. Anyone verified can read them, so the count is
+// just the number of docs for the event.
+export async function getRsvpInfo(listingId) {
+  const snap = await getDocs(query(collection(db, "rsvps"), where("listing_id", "==", listingId)));
+  const me = session.user.uid;
+  return { count: snap.size, mine: snap.docs.some((d) => d.data().user_id === me) };
+}
+export async function setRsvp(listingId, going) {
+  const uid = session.user.uid;
+  const ref = doc(db, "rsvps", `${listingId}_${uid}`);
+  if (going) await setDoc(ref, { listing_id: listingId, user_id: uid, created_at: serverTimestamp() });
+  else await deleteDoc(ref);
+}
+export async function getMyRsvps(uid) {
+  const snap = await getDocs(query(collection(db, "rsvps"), where("user_id", "==", uid)));
+  return snap.docs.map((d) => d.data().listing_id);
+}
+
+// ---- Follows ----------------------------------------------------------------------
+export async function getFollowInfo(businessId) {
+  const snap = await getDocs(query(collection(db, "follows"), where("business_id", "==", businessId)));
+  const me = session.user.uid;
+  return { count: snap.size, mine: snap.docs.some((d) => d.data().user_id === me) };
+}
+export async function setFollow(businessId, following) {
+  const uid = session.user.uid;
+  const ref = doc(db, "follows", `${uid}_${businessId}`);
+  if (following) await setDoc(ref, { user_id: uid, business_id: businessId, created_at: serverTimestamp() });
+  else await deleteDoc(ref);
+}
+export async function getMyFollows(uid) {
+  const snap = await getDocs(query(collection(db, "follows"), where("user_id", "==", uid)));
+  return snap.docs.map((d) => d.data().business_id);
+}
+
+// ---- Club membership (FR-10) --------------------------------------------------------
+// Doc ID is {business_id}_{user_id}. status: pending -> approved or rejected.
+export async function getMembershipInfo(businessId) {
+  const uid = session.user.uid;
+  const [approved, mine] = await Promise.all([
+    getDocs(query(collection(db, "memberships"),
+      where("business_id", "==", businessId), where("status", "==", "approved"))),
+    getDoc(doc(db, "memberships", `${businessId}_${uid}`)),
+  ]);
+  return { count: approved.size, mine: mine.exists() ? withId(mine) : null };
+}
+export async function requestMembership(business) {
+  const uid = session.user.uid;
+  await setDoc(doc(db, "memberships", `${business.id}_${uid}`), {
+    business_id: business.id, owner_id: business.owner_id, user_id: uid,
+    status: "pending", requested_at: serverTimestamp(), decided_at: null,
+  });
+}
+// Cancel a request, leave a club, or (as the owner) remove a member.
+export async function removeMembership(businessId, userId) {
+  await deleteDoc(doc(db, "memberships", `${businessId}_${userId}`));
+}
+export async function decideMembership(membershipId, status) {
+  await updateDoc(doc(db, "memberships", membershipId), { status, decided_at: serverTimestamp() });
+}
+export async function getMembershipsForOwner(uid) {
+  const snap = await getDocs(query(collection(db, "memberships"), where("owner_id", "==", uid)));
+  return snap.docs.map(withId).sort((a, b) => (b.requested_at?.seconds || 0) - (a.requested_at?.seconds || 0));
+}
+export async function getMyMemberships(uid) {
+  const snap = await getDocs(query(collection(db, "memberships"), where("user_id", "==", uid)));
+  return snap.docs.map(withId);
+}
+
+// ---- Reports (FR-8) -----------------------------------------------------------------
+export const REPORT_REASONS = {
+  fake: "Fake or misleading",
+  scam: "Scam",
+  inappropriate: "Inappropriate content",
+  prohibited_item: "Prohibited item",
+  spam: "Spam",
+  other: "Something else",
+};
+
+export async function getMyReport(listingId) {
+  const snap = await getDoc(doc(db, "reports", `${session.user.uid}_${listingId}`));
+  return snap.exists() ? withId(snap) : null;
+}
+export async function submitReport(listingId, reason, details) {
+  const uid = session.user.uid;
+  const data = {
+    reporter_id: uid, listing_id: listingId, reason,
+    status: "open", reviewed_by: null, resolution: null, created_at: serverTimestamp(),
+  };
+  if (details) data.details = details;
+  await setDoc(doc(db, "reports", `${uid}_${listingId}`), data);
+}
+// Admins only.
+export async function getOpenReports() {
+  const snap = await getDocs(query(collection(db, "reports"), where("status", "==", "open")));
+  return snap.docs.map(withId).sort((a, b) => (a.created_at?.seconds || 0) - (b.created_at?.seconds || 0));
+}
+export async function resolveReport(reportId, resolution) {
+  await updateDoc(doc(db, "reports", reportId), {
+    status: "resolved", reviewed_by: session.user.uid, resolution,
+  });
+}

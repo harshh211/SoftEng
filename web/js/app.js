@@ -12,6 +12,7 @@ import { businessView } from "./views/business.js";
 import { savedView, profileView } from "./views/saved.js";
 import { shopView } from "./views/shop.js";
 import { businessFormView, listingFormView } from "./views/forms.js";
+import { reportsView } from "./views/admin.js";
 
 // access: "public" (signed out only), "verify" (signed in, not yet verified), "app" (verified)
 const ROUTES = [
@@ -29,6 +30,7 @@ const ROUTES = [
   ["/shop/business/:id/edit", businessFormView, "app", "shop"],
   ["/shop/listing/new", listingFormView, "app", "shop"],
   ["/shop/listing/:id/edit", listingFormView, "app", "shop"],
+  ["/admin/reports", reportsView, "app", "profile"],
 ].map(([pattern, view, access, nav]) => ({ match: compile(pattern), view, access, nav }));
 
 const NAV = [

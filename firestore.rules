@@ -282,8 +282,141 @@ service cloud.firestore {
         && (resource.data.user_id == request.auth.uid || isAdmin());
     }
 
-    // Everything else is closed until its rules are written.
-    // Add a match block per collection (reports, rsvps, ...) as you build it.
+    // ---------- RSVP (FR-7.3) ----------
+    // Doc ID is {listing_id}_{user_id}: one RSVP per person per event.
+    // Any verified student can read RSVPs so the event page can show "N going".
+    // They hold only IDs and a timestamp.
+
+    match /rsvps/{rsvpId} {
+      allow read: if isVerifiedStudent();
+
+      allow create: if isVerifiedStudent()
+        && request.resource.data.keys().hasOnly(['listing_id', 'user_id', 'created_at'])
+        && request.resource.data.keys().hasAll(['listing_id', 'user_id', 'created_at'])
+        && request.resource.data.user_id == request.auth.uid
+        && request.resource.data.listing_id is string
+        && rsvpId == request.resource.data.listing_id + '_' + request.resource.data.user_id
+        && request.resource.data.created_at == request.time
+        && listingAt(request.resource.data.listing_id).type == 'event'
+        && listingAt(request.resource.data.listing_id).status == 'active';
+
+      // No updates: you are either going or you aren't.
+      allow delete: if isVerifiedStudent() && resource.data.user_id == request.auth.uid;
+    }
+
+    // ---------- FOLLOW ----------
+    // Doc ID is {user_id}_{business_id}. Any verified student can read follows
+    // so a profile can show its follower count.
+
+    match /follows/{followId} {
+      allow read: if isVerifiedStudent();
+
+      // You can follow an active business or club, but not your own.
+      allow create: if isVerifiedStudent()
+        && request.resource.data.keys().hasOnly(['user_id', 'business_id', 'created_at'])
+        && request.resource.data.keys().hasAll(['user_id', 'business_id', 'created_at'])
+        && request.resource.data.user_id == request.auth.uid
+        && request.resource.data.business_id is string
+        && followId == request.resource.data.user_id + '_' + request.resource.data.business_id
+        && request.resource.data.created_at == request.time
+        && businessAt(request.resource.data.business_id).status == 'active'
+        && businessAt(request.resource.data.business_id).owner_id != request.auth.uid;
+
+      allow delete: if isVerifiedStudent() && resource.data.user_id == request.auth.uid;
+    }
+
+    // ---------- MEMBERSHIP (FR-10) ----------
+    // Doc ID is {business_id}_{user_id}. owner_id is a copy of the organization's owner,
+    // so the owner can query their requests with where("owner_id", "==", uid).
+
+    function isValidMembershipRequest(d) {
+      return d.keys().hasOnly(['business_id', 'owner_id', 'user_id', 'status',
+                               'requested_at', 'decided_at'])
+        && d.keys().hasAll(['business_id', 'owner_id', 'user_id', 'status',
+                            'requested_at', 'decided_at'])
+        && d.business_id is string
+        && d.status == 'pending'
+        && d.decided_at == null;
+    }
+
+    match /memberships/{membershipId} {
+      // The member, the organization's owner and admins see every request.
+      // Anyone verified can see approved members (queries must filter status == "approved").
+      allow read: if isVerifiedStudent()
+        && (resource.data.status == 'approved'
+            || resource.data.user_id == request.auth.uid
+            || resource.data.owner_id == request.auth.uid
+            || isAdmin());
+
+      // Ask to join an active organization (not a regular business, not your own).
+      allow create: if isVerifiedStudent()
+        && isValidMembershipRequest(request.resource.data)
+        && request.resource.data.user_id == request.auth.uid
+        && membershipId == request.resource.data.business_id + '_' + request.resource.data.user_id
+        && request.resource.data.requested_at == request.time
+        && businessAt(request.resource.data.business_id).type == 'organization'
+        && businessAt(request.resource.data.business_id).status == 'active'
+        && businessAt(request.resource.data.business_id).owner_id == request.resource.data.owner_id
+        && request.resource.data.owner_id != request.auth.uid;
+
+      // Only the organization's owner approves or rejects, and changes nothing else.
+      allow update: if isVerifiedStudent()
+        && resource.data.owner_id == request.auth.uid
+        && onlyChanged(['status', 'decided_at'])
+        && request.resource.data.status in ['approved', 'rejected']
+        && request.resource.data.decided_at == request.time;
+
+      // The member can cancel a request or leave; the owner can remove a member.
+      allow delete: if isVerifiedStudent()
+        && (resource.data.user_id == request.auth.uid
+            || resource.data.owner_id == request.auth.uid
+            || isAdmin());
+    }
+
+    // ---------- REPORT (FR-8) ----------
+    // Doc ID is {reporter_id}_{listing_id}: one report per person per listing.
+    // Only the reporter and admins can read a report.
+
+    function isValidReport(d) {
+      return d.keys().hasOnly(['reporter_id', 'listing_id', 'reason', 'details', 'status',
+                               'reviewed_by', 'resolution', 'created_at'])
+        && d.keys().hasAll(['reporter_id', 'listing_id', 'reason', 'status',
+                            'reviewed_by', 'resolution', 'created_at'])
+        && d.reason in ['fake', 'scam', 'inappropriate', 'prohibited_item', 'spam', 'other']
+        && optString(d, 'details', 1000)
+        && (d.reason != 'other' || d.get('details', '').size() > 0);
+    }
+
+    match /reports/{reportId} {
+      allow read: if isVerifiedStudent()
+        && (resource.data.reporter_id == request.auth.uid || isAdmin());
+
+      // You can report a listing you can see, but not your own.
+      allow create: if isVerifiedStudent()
+        && isValidReport(request.resource.data)
+        && request.resource.data.reporter_id == request.auth.uid
+        && request.resource.data.listing_id is string
+        && reportId == request.resource.data.reporter_id + '_' + request.resource.data.listing_id
+        && request.resource.data.status == 'open'
+        && request.resource.data.reviewed_by == null
+        && request.resource.data.resolution == null
+        && request.resource.data.created_at == request.time
+        && listingAt(request.resource.data.listing_id).status == 'active'
+        && listingAt(request.resource.data.listing_id).owner_id != request.auth.uid;
+
+      // An admin closes a report with a decision.
+      allow update: if isAdmin()
+        && resource.data.status == 'open'
+        && onlyChanged(['status', 'reviewed_by', 'resolution'])
+        && request.resource.data.status == 'resolved'
+        && request.resource.data.reviewed_by == request.auth.uid
+        && request.resource.data.resolution in ['removed', 'dismissed'];
+
+      allow delete: if isAdmin();
+    }
+
+    // Everything else is closed until its rules are written
+    // (conversations, messages, notifications, cart, orders, activity).
     // docs/data-model.md lists the fields for each one.
   }
 }
