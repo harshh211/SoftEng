@@ -415,8 +415,88 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    // ---------- MESSAGES (FR-9) ----------
+    // One chat per student per business. Doc ID is {business_id}_{starter_id} and
+    // participant_ids is [starter, the business owner]. Only those two can read it,
+    // admins included. A message must be written in the same batch that updates the
+    // conversation's last_message_at, so the inbox is always in step with the chat.
+
+    function convOther(d) {
+      return d.participant_ids[0] == request.auth.uid ? d.participant_ids[1] : d.participant_ids[0];
+    }
+
+    function convAt(conversationId) {
+      return get(/databases/$(database)/documents/conversations/$(conversationId)).data;
+    }
+
+    function convAfter(conversationId) {
+      return getAfter(/databases/$(database)/documents/conversations/$(conversationId)).data;
+    }
+
+    function isValidNewConversation(d, conversationId) {
+      return d.keys().hasOnly(['participant_ids', 'business_id', 'listing_id',
+                               'last_message', 'last_message_at', 'unread_by'])
+        && d.keys().hasAll(['participant_ids', 'business_id', 'listing_id',
+                            'last_message', 'last_message_at', 'unread_by'])
+        && d.participant_ids is list
+        && d.participant_ids.size() == 2
+        && d.participant_ids[0] == request.auth.uid
+        && d.business_id is string
+        && d.participant_ids[1] == businessAt(d.business_id).owner_id
+        && d.participant_ids[1] != request.auth.uid
+        && businessAt(d.business_id).status == 'active'
+        && conversationId == d.business_id + '_' + request.auth.uid
+        && (d.listing_id == null || listingAt(d.listing_id).business_id == d.business_id)
+        && d.last_message is string
+        && d.last_message.size() > 0 && d.last_message.size() <= 200
+        && d.last_message_at == request.time
+        && d.unread_by == [d.participant_ids[1]];
+    }
+
+    match /conversations/{conversationId} {
+      allow read: if isVerifiedStudent() && request.auth.uid in resource.data.participant_ids;
+
+      // Start a chat with the owner of an active business or club.
+      allow create: if isVerifiedStudent() && isValidNewConversation(request.resource.data, conversationId);
+
+      allow update: if isVerifiedStudent()
+        && request.auth.uid in resource.data.participant_ids
+        && (
+          // Sending: new preview and time, and the other person has it unread.
+          (onlyChanged(['last_message', 'last_message_at', 'unread_by'])
+            && request.resource.data.last_message is string
+            && request.resource.data.last_message.size() > 0
+            && request.resource.data.last_message.size() <= 200
+            && request.resource.data.last_message_at == request.time
+            && request.resource.data.unread_by == [convOther(resource.data)])
+          ||
+          // Reading: you can only take yourself off the unread list.
+          (onlyChanged(['unread_by'])
+            && request.resource.data.unread_by == resource.data.unread_by.removeAll([request.auth.uid]))
+        );
+
+      // Chats are never deleted.
+
+      match /messages/{messageId} {
+        allow read: if isVerifiedStudent() && request.auth.uid in convAt(conversationId).participant_ids;
+
+        allow create: if isVerifiedStudent()
+          && request.resource.data.keys().hasOnly(['sender_id', 'text', 'created_at'])
+          && request.resource.data.keys().hasAll(['sender_id', 'text', 'created_at'])
+          && request.resource.data.sender_id == request.auth.uid
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 2000
+          && request.resource.data.created_at == request.time
+          && request.auth.uid in convAfter(conversationId).participant_ids
+          && convAfter(conversationId).last_message_at == request.time;
+
+        // Messages can't be edited or deleted.
+      }
+    }
+
     // Everything else is closed until its rules are written
-    // (conversations, messages, notifications, cart, orders, activity).
+    // (notifications, cart, orders, activity).
     // docs/data-model.md lists the fields for each one.
   }
 }

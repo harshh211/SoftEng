@@ -26,6 +26,7 @@ Anything you do on localhost only touches the emulators, never the real project.
 | Saved | `#/saved` |
 | My shop: create business or club, add / edit / hide / delete listings and events, approve club members | `#/shop` |
 | Profile: change name, your events, clubs and follows, log out | `#/profile` |
+| Messages: inbox and chats with sellers and clubs, unread badge | `#/messages` `#/messages/:id` |
 | Admin: review reports, remove listings | `#/admin/reports` |
 
 ## Folder map
@@ -39,4 +40,4 @@ Anything you do on localhost only touches the emulators, never the real project.
 
 ## Not built yet (needs new Firestore rules first)
 
-Messaging, shopping cart and checkout, notifications, photo uploads.
+Shopping cart and checkout, notifications, photo uploads.

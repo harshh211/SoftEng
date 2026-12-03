@@ -262,17 +262,24 @@ A user creates a `pending` request. Only the organization's owner can approve or
 Doc ID `{user_id}_{business_id}`. Covers "Connect with / follow profiles". Fields: `user_id`,
 `business_id`, `created_at`.
 
-### `conversations/{conversation_id}` and `conversations/{id}/messages/{message_id}` ⬜
+### `conversations/{conversation_id}` and `conversations/{id}/messages/{message_id}` ✅
 
-Covers chat and FR-9.
+Covers chat and FR-9. One chat per student per business.
 
-`conversations`: `participant_ids` (string[2]), `business_id`, `listing_id` (the listing it started
-from, may be null), `last_message` (string), `last_message_at` (timestamp), `unread_by` (string[]).
+`conversations`: doc ID `{business_id}_{starter_id}`. `participant_ids` is `[starter, business owner]`
+(always two), `business_id`, `listing_id` (the listing it started from, or null; must belong to the
+same business), `last_message` (preview, 1 to 200 characters), `last_message_at` (server time),
+`unread_by` (string[], who has something new).
 
-`messages`: `sender_id`, `text` (≤ 2000), `created_at`.
+`messages`: `sender_id`, `text` (1 to 2000 characters), `created_at` (server time).
 
-Only participants can read or write. FR-9.2 notifications: when a message is sent, add the other
-person to `unread_by` and show a badge for it.
+Only the two participants can read or write, admins included. The chat is created together with its
+first message in one batch, and every later message is written in the same batch that updates the
+conversation's `last_message`, `last_message_at` and `unread_by` (the rules check this with
+`getAfter`). A participant marks a chat read by removing themselves from `unread_by`. Chats and
+messages are never edited or deleted. The unread badge (FR-9.2) counts chats whose `unread_by`
+contains you. Queries use `participant_ids array-contains uid` with no `orderBy` (sorted in the app),
+so no new index is needed.
 
 ### `notifications/{notification_id}` ⬜
 
