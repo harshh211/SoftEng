@@ -4,7 +4,8 @@ import { ensureProfile } from "./auth.js";
 import { session, loadFavorites, invalidate, startInbox, stopInbox, onInbox, unreadCount,
   startCart, stopCart, onCart, cartCount, startNotes, stopNotes, onNotes, noteUnread } from "./data.js";
 import { html, icon, initials, friendlyError, $ } from "./ui.js";
-import { parseHash, navigate, compile } from "./router.js";
+import { parseHash, navigate, compile, buildQuery } from "./router.js";
+import { currentTheme, toggleTheme } from "./theme.js";
 import { skeletonGrid, emptyState, avatarInner } from "./components.js";
 import { loginView, signupView, verifyView } from "./views/auth.js";
 import { discoverView, eventsView } from "./views/discover.js";
@@ -51,6 +52,7 @@ const NAV = [
   ["profile", "Profile", "user", "/profile"],
 ];
 
+const SITE_NAME = "Panther City Market";
 const app = document.getElementById("app");
 let authReady = false;
 let renderToken = 0;
@@ -58,28 +60,73 @@ let shellFor = null; // which user the page frame was drawn for
 let inboxFor = null; // which user the live message list is running for
 
 function shell(active) {
-  const name = session.profile?.name || "";
   return html`
     <header class="topbar">
       <div class="topbar__inner">
-        <a class="brand" href="#/discover" aria-label="Panther City Market home">
-          <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="brand__name">Panther City Market</span></a>
+        <a class="brand" href="#/discover" aria-label="${SITE_NAME} home">
+          <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="brand__name">${SITE_NAME}</span></a>
+        <form class="topsearch" data-topsearch role="search">
+          <label class="sr" for="q">Search ${SITE_NAME}</label>
+          <span class="topsearch__icon">${icon("search", 20)}</span>
+          <input id="q" name="q" type="search" placeholder="Search for braids, tutoring, photo walk…" autocomplete="off">
+        </form>
+        <div class="topicons">
+          <button type="button" class="iconbtn themebtn" data-theme-toggle></button>
+          <a class="iconbtn topbar__bell" href="#/notifications" aria-label="Notifications" data-note-link>
+            ${icon("bell", 22)}<span class="badge" data-note-badge hidden></span></a>
+          <a class="iconbtn topbar__cart" href="#/cart" aria-label="Cart" data-cart-link>
+            ${icon("cart", 22)}<span class="badge badge--nori" data-cart-badge hidden></span></a>
+          <a class="iconbtn topbar__msg" href="#/messages" aria-label="Messages" data-msg-link>
+            ${icon("message", 22)}<span class="badge" data-msg-badge hidden></span></a>
+          <a class="avatar avatar--sm topbar__me" href="#/profile" aria-label="Your profile">${avatarInner(session.profile)}</a>
+        </div>
+      </div>
+      <div class="topbar__row2">
         <nav class="topnav" aria-label="Main">
           ${NAV.map(([id, label, , path]) => html`<a href="#${path}" data-nav="${id}" ${id === active ? 'aria-current="page"' : ""}>${label}</a>`)}
         </nav>
-        <a class="iconbtn topbar__bell" href="#/notifications" aria-label="Notifications" data-note-link>
-          ${icon("bell", 22)}<span class="badge" data-note-badge hidden></span></a>
-        <a class="iconbtn topbar__cart" href="#/cart" aria-label="Cart" data-cart-link>
-          ${icon("cart", 22)}<span class="badge badge--nori" data-cart-badge hidden></span></a>
-        <a class="iconbtn topbar__msg" href="#/messages" aria-label="Messages" data-msg-link>
-          ${icon("message", 22)}<span class="badge" data-msg-badge hidden></span></a>
-        <a class="avatar avatar--sm topbar__me" href="#/profile" aria-label="Your profile">${avatarInner(session.profile)}</a>
       </div>
     </header>
     <main id="main" class="page" tabindex="-1"></main>
     <nav class="tabbar" aria-label="Main">
       ${NAV.map(([id, label, ic, path]) => html`<a href="#${path}" data-nav="${id}" ${id === active ? 'aria-current="page"' : ""}>${icon(ic, 22)}<span>${label}</span></a>`)}
     </nav>`;
+}
+
+// The search box in the top bar: searching always lands on Discover.
+function wireShell() {
+  const form = document.querySelector("[data-topsearch]");
+  if (!form) return;
+  const input = form.querySelector("input");
+  const narrow = window.matchMedia("(max-width: 760px)");
+  const setHint = () => { input.placeholder = narrow.matches ? "Search" : "Search for braids, tutoring, photo walk…"; };
+  setHint();
+  narrow.addEventListener("change", setHint);
+  paintThemeButton();
+  form.parentElement.querySelector("[data-theme-toggle]")?.addEventListener("click", () => toggleTheme());
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const q = new FormData(form).get("q").toString().trim();
+    navigate("/discover" + buildQuery({ q }));
+  });
+}
+// The light / dark button: shows a moon in light mode and a sun in dark mode.
+function paintThemeButton() {
+  const dark = currentTheme() === "dark";
+  document.querySelectorAll("[data-theme-toggle]").forEach((b) => {
+    b.innerHTML = icon(dark ? "sun" : "moon", 22);
+    b.setAttribute("aria-label", dark ? "Switch to light mode" : "Switch to dark mode");
+    b.setAttribute("aria-pressed", dark ? "true" : "false");
+  });
+}
+
+window.addEventListener("themechange", paintThemeButton);
+
+// Shows the current search word in the box when you're on Discover.
+function syncSearch(path, query) {
+  const input = document.getElementById("q");
+  if (!input) return;
+  input.value = path === "/discover" ? (query.q || "") : "";
 }
 
 // Shows how many chats have something new for me.
@@ -172,11 +219,13 @@ async function render() {
     updateBadge();
     updateCartBadge();
     updateNoteBadge();
+    wireShell();
   } else {
     setActive(found.nav);
     const me = document.querySelector(".topbar__me");
     if (me) me.innerHTML = avatarInner(session.profile);
   }
+  if (!bare) syncSearch(path, query);
 
   const host = bare ? app : $("#main");
   if (!found) {

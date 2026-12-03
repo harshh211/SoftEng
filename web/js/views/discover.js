@@ -45,42 +45,71 @@ export async function discoverView({ query }) {
   const recs = !hasFilters ? await recommendedFor(all) : [];
   const ctx = { businesses, categories };
 
-  const chip = (id, label) => html`<button type="button" class="chip chip--btn ${f.cat === id ? "chip--on" : ""}" data-cat="${id}" aria-pressed="${f.cat === id}">${label}</button>`;
+  // Each category gets a round emoji badge, like the category row on Etsy.
+  const EMOJI = { beauty: "💇", photography: "📷", food: "🌮", art: "🎨", tutoring: "📚", "tech-repair": "🛠️", fashion: "👗", "clubs-social": "🎉" };
+  const TINT = ["t-green", "t-yellow", "t-pink", "t-navy"];
+  const cat = (id, label, emoji, i) => html`
+    <button type="button" class="cat ${f.cat === id ? "cat--on" : ""}" data-cat="${id}" aria-pressed="${f.cat === id ? "true" : "false"}">
+      <span class="cat__dot ${TINT[i % 4]}" aria-hidden="true">${emoji}</span><span class="cat__label">${label}</span></button>`;
+
+  const first = (session.profile?.name || "").trim().split(/\s+/)[0];
+  const startMs = (l) => toDate(l.event_start)?.getTime() || 0;
+  const soon = all.filter((l) => l.type === "event" && isUpcoming(l)).sort((a, b) => startMs(a) - startMs(b)).slice(0, 8);
+  const created = (l) => toDate(l.created_at)?.getTime() || 0;
+  const fresh = all.filter((l) => l.type !== "event").sort((a, b) => created(b) - created(a)).slice(0, 8);
+  const catName = f.cat ? categories[f.cat]?.name : "";
 
   return {
     title: "Discover",
     html: html`
-      <section class="hero">
-        <h1>What are you looking for?</h1>
-        <p class="muted">Student businesses, clubs and events at Georgia State.</p>
-        <form class="searchbar" data-filters role="search">
-          <label class="sr" for="q">Search listings</label>
-          <span class="searchbar__icon">${icon("search", 20)}</span>
-          <input id="q" name="q" type="search" value="${f.q}" placeholder="Try “braids”, “tutoring” or “photo walk”" autocomplete="off">
-          <button class="btn btn--primary" type="submit">Search</button>
-        </form>
-        <div class="chips" role="group" aria-label="Categories">
-          ${chip("", "All")}${cats.map((c) => chip(c.id, c.name))}
+      ${hasFilters ? "" : html`
+      <section class="welcome">
+        <div class="welcome__text">
+          <p class="eyebrow">${first ? `Hi ${first} 👋` : "Welcome 👋"}</p>
+          <h1>Find something good from a fellow Panther</h1>
+          <p class="welcome__sub">Student-run businesses, clubs and events at Georgia State.</p>
+          <div class="welcome__actions">
+            <a class="btn btn--dark" href="#/events">See what's on</a>
+            <a class="btn btn--glass" href="#/shop">Start selling</a>
+          </div>
         </div>
-        <form class="filters" data-filters aria-label="Filters">
-          <span class="filters__label">${icon("sliders", 16)} Filter</span>
-          <select name="type" aria-label="Type">${optionHtml(TYPE_OPTIONS, f.type)}</select>
-          <select name="biz" aria-label="Seller">${optionHtml(SELLER_OPTIONS, f.biz)}</select>
-          <select name="price" aria-label="Price">${optionHtml(PRICE_OPTIONS, f.price)}</select>
-          <select name="sort" aria-label="Sort">${optionHtml(SORT_OPTIONS, f.sort)}</select>
-          ${hasFilters ? html`<a class="btn btn--quiet btn--small" href="#/discover">Clear</a>` : ""}
-        </form>
-      </section>
+        <div class="welcome__art" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+      </section>`}
+
+      <nav class="cats" aria-label="Categories">
+        ${cat("", "All", "✨", 0)}${cats.map((c, i) => cat(c.id, c.name, EMOJI[c.id] || "🛍️", i + 1))}
+      </nav>
+      <form class="filters" data-filters aria-label="Filters">
+        <span class="filters__label">${icon("sliders", 16)} Filter</span>
+        <select name="type" aria-label="Type">${optionHtml(TYPE_OPTIONS, f.type)}</select>
+        <select name="biz" aria-label="Seller">${optionHtml(SELLER_OPTIONS, f.biz)}</select>
+        <select name="price" aria-label="Price">${optionHtml(PRICE_OPTIONS, f.price)}</select>
+        <select name="sort" aria-label="Sort">${optionHtml(SORT_OPTIONS, f.sort)}</select>
+        ${hasFilters ? html`<a class="btn btn--quiet btn--small" href="#/discover">Clear</a>` : ""}
+      </form>
+
+      ${!hasFilters && soon.length ? html`
+        <section class="section">
+          <div class="sectionhead"><h2>Happening soon</h2><a href="#/events">See all events</a></div>
+          <div class="rail">${soon.map((l) => listingCard(l, ctx))}</div>
+        </section>` : ""}
 
       ${recs.length ? html`
         <section class="section">
-          <h2>Picked for you</h2>
-          <p class="muted small">Based on what you've saved.</p>
+          <div class="sectionhead"><h2>Picked for you</h2><span class="muted small">Based on what you've saved</span></div>
           <div class="rail">${recs.map((l) => listingCard(l, ctx))}</div>
         </section>` : ""}
 
+      ${!hasFilters && fresh.length ? html`
+        <section class="section">
+          <div class="sectionhead"><h2>Fresh from student sellers</h2></div>
+          <div class="rail">${fresh.map((l) => listingCard(l, ctx))}</div>
+        </section>` : ""}
+
       <section class="section" aria-live="polite">
-        <h2>${hasFilters ? `${results.length} result${results.length === 1 ? "" : "s"}` : "Everything on Panther City Market"}</h2>
+        <div class="sectionhead"><h2>${hasFilters
+          ? `${results.length} result${results.length === 1 ? "" : "s"}${f.q ? ` for “${f.q}”` : catName ? ` in ${catName}` : ""}`
+          : "Browse everything"}</h2></div>
         ${grid(results.map((l) => listingCard(l, ctx)), emptyState({
           title: "No listings match your search",
           text: hasFilters ? "Try a different word, or clear the filters." : "Nothing has been posted yet. Be the first!",
