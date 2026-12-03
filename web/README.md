@@ -1,6 +1,6 @@
-# Bento website (new build)
+# Panther City Market website (new build)
 
-A from-scratch rebuild of the Bento site. Plain HTML, CSS and JavaScript (no build step), on the
+A from-scratch rebuild of the Panther City Market site. Plain HTML, CSS and JavaScript (no build step), on the
 same Firebase project and Firestore as before (`optic-d2702`, `firestore.rules`, `firestore.indexes.json`).
 
 ## Run it on your computer
@@ -27,6 +27,8 @@ Anything you do on localhost only touches the emulators, never the real project.
 | My shop: create business or club, add / edit / hide / delete listings and events, approve club members, fulfil orders | `#/shop` |
 | Profile: change name, your events, clubs and follows, log out | `#/profile` |
 | Cart and checkout (simulated: pay the seller in person), My orders | `#/cart` `#/orders` |
+| Notifications (worked out from existing data, no stored copies) | `#/notifications` |
+| Photos: up to 4 per listing and a profile photo, resized in the browser (see `js/photos.js`) | listing form, `#/profile` |
 | Messages: inbox and chats with sellers and clubs, unread badge | `#/messages` `#/messages/:id` |
 | Admin: review reports, remove listings | `#/admin/reports` |
 
@@ -41,4 +43,4 @@ Anything you do on localhost only touches the emulators, never the real project.
 
 ## Not built yet (needs new Firestore rules first)
 
-Online payments, notifications, photo uploads.
+Online payments.

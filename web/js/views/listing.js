@@ -2,7 +2,7 @@
 import { html, icon, starsFill, formatPrice, formatEventRange, formatLong, initials, toast, friendlyError, setBusy, $, $$ } from "../ui.js";
 import {
   convId, getListing, getBusiness, categoryMap, getReviews, userName, saveReview, deleteReview, setListingStatus, session,
-  getRsvpInfo, setRsvp, getMyReport, submitReport, REPORT_REASONS, addToCart, cartLine,
+  getRsvpInfo, setRsvp, getMyReport, submitReport, REPORT_REASONS, addToCart, cartLine, getListingPhotos,
 } from "../data.js";
 import { cover, typeLabel, heartButton, wireCommon, statusChip, emptyState } from "../components.js";
 import { navigate } from "../router.js";
@@ -57,10 +57,11 @@ export async function listingView({ params }) {
   const canReport = listing.owner_id !== me && listing.status === "active";
   const canMessage = canReport;
   const canBuy = canReport && ["product", "service"].includes(listing.type);
-  const [business, categories, reviews, rsvp, myReport] = await Promise.all([
+  const [business, categories, reviews, rsvp, myReport, photos] = await Promise.all([
     getBusiness(listing.business_id).catch(() => null), categoryMap(), getReviews(listing.id).catch(() => []),
     isEventListing ? getRsvpInfo(listing.id).catch(() => ({ count: 0, mine: false })) : null,
     canReport ? getMyReport(listing.id).catch(() => null) : null,
+    getListingPhotos(listing.id).catch(() => []),
   ]);
   const names = await Promise.all(reviews.map((r) => userName(r.user_id)));
   const isOwner = listing.owner_id === me;
@@ -78,7 +79,12 @@ export async function listingView({ params }) {
         ${listing.status === "removed" ? "An admin removed this listing for breaking the rules. Only you and admins can see it." : "This listing is hidden. Only you and admins can see it."}</div>` : ""}
 
       <article class="detail">
-        <div class="detail__media">${cover(listing, "cover--lg")}</div>
+        <div class="detail__media">${photos.length ? html`
+          <div class="gallery" data-gallery>
+            <div class="cover cover--lg"><img src="${photos[0].data}" alt="${listing.title}" data-gallery-main></div>
+            ${photos.length > 1 ? html`<div class="gallery__thumbs">${photos.map((p, i) => html`
+              <button type="button" class="gallery__thumb ${i === 0 ? "is-on" : ""}" data-gallery-thumb aria-label="Show photo ${i + 1}"><img src="${p.data}" alt=""></button>`)}</div>` : ""}
+          </div>` : cover(listing, "cover--lg")}</div>
         <div class="detail__main">
           <div class="detail__tags">
             <span class="chip">${typeLabel(listing.type)}</span>
@@ -164,6 +170,11 @@ export async function listingView({ params }) {
         </section>` : ""}`,
     mount(root) {
       wireCommon(root);
+      const main = $("[data-gallery-main]", root);
+      $$("[data-gallery-thumb]", root).forEach((b) => b.addEventListener("click", () => {
+        main.src = $("img", b).src;
+        $$("[data-gallery-thumb]", root).forEach((o) => o.classList.toggle("is-on", o === b));
+      }));
       const refresh = () => navigate(`/listing/${listing.id}`);
 
       const form = $("[data-review-form]", root);

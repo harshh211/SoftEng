@@ -1,11 +1,11 @@
-// Bento: starts the app, watches the sign-in state, and shows the right page.
+// Panther City Market: starts the app, watches the sign-in state, and shows the right page.
 import { auth, onAuthStateChanged, IS_LOCAL } from "./fb.js";
 import { ensureProfile } from "./auth.js";
 import { session, loadFavorites, invalidate, startInbox, stopInbox, onInbox, unreadCount,
-  startCart, stopCart, onCart, cartCount } from "./data.js";
+  startCart, stopCart, onCart, cartCount, startNotes, stopNotes, onNotes, noteUnread } from "./data.js";
 import { html, icon, initials, friendlyError, $ } from "./ui.js";
 import { parseHash, navigate, compile } from "./router.js";
-import { skeletonGrid, emptyState } from "./components.js";
+import { skeletonGrid, emptyState, avatarInner } from "./components.js";
 import { loginView, signupView, verifyView } from "./views/auth.js";
 import { discoverView, eventsView } from "./views/discover.js";
 import { listingView } from "./views/listing.js";
@@ -17,6 +17,7 @@ import { reportsView } from "./views/admin.js";
 import { inboxView, threadView } from "./views/messages.js";
 import { cartView } from "./views/cart.js";
 import { ordersView } from "./views/orders.js";
+import { notificationsView } from "./views/notifications.js";
 
 // access: "public" (signed out only), "verify" (signed in, not yet verified), "app" (verified)
 const ROUTES = [
@@ -39,6 +40,7 @@ const ROUTES = [
   ["/messages/:id", threadView, "app", "messages"],
   ["/cart", cartView, "app", "cart"],
   ["/orders", ordersView, "app", "profile"],
+  ["/notifications", notificationsView, "app", "notifications"],
 ].map(([pattern, view, access, nav]) => ({ match: compile(pattern), view, access, nav }));
 
 const NAV = [
@@ -60,16 +62,18 @@ function shell(active) {
   return html`
     <header class="topbar">
       <div class="topbar__inner">
-        <a class="brand" href="#/discover" aria-label="Bento home">
-          <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="brand__name">Bento</span></a>
+        <a class="brand" href="#/discover" aria-label="Panther City Market home">
+          <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="brand__name">Panther City Market</span></a>
         <nav class="topnav" aria-label="Main">
           ${NAV.map(([id, label, , path]) => html`<a href="#${path}" data-nav="${id}" ${id === active ? 'aria-current="page"' : ""}>${label}</a>`)}
         </nav>
+        <a class="iconbtn topbar__bell" href="#/notifications" aria-label="Notifications" data-note-link>
+          ${icon("bell", 22)}<span class="badge" data-note-badge hidden></span></a>
         <a class="iconbtn topbar__cart" href="#/cart" aria-label="Cart" data-cart-link>
           ${icon("cart", 22)}<span class="badge badge--nori" data-cart-badge hidden></span></a>
         <a class="iconbtn topbar__msg" href="#/messages" aria-label="Messages" data-msg-link>
           ${icon("message", 22)}<span class="badge" data-msg-badge hidden></span></a>
-        <a class="avatar avatar--sm topbar__me" href="#/profile" aria-label="Your profile"><span data-me-initials>${initials(name)}</span></a>
+        <a class="avatar avatar--sm topbar__me" href="#/profile" aria-label="Your profile">${avatarInner(session.profile)}</a>
       </div>
     </header>
     <main id="main" class="page" tabindex="-1"></main>
@@ -102,6 +106,18 @@ function updateCartBadge() {
   });
 }
 onCart(updateCartBadge);
+
+function updateNoteBadge() {
+  const n = session.user ? noteUnread() : 0;
+  document.querySelectorAll("[data-note-badge]").forEach((el) => {
+    el.textContent = n > 9 ? "9+" : String(n);
+    el.hidden = n === 0;
+  });
+  document.querySelectorAll("[data-note-link]").forEach((a) => {
+    a.setAttribute("aria-label", n ? `Notifications, ${n} new` : "Notifications");
+  });
+}
+onNotes(updateNoteBadge);
 
 function setActive(active) {
   document.querySelectorAll("[data-nav]").forEach((a) => {
@@ -143,6 +159,7 @@ async function render() {
     inboxFor = session.user.uid;
     startInbox();
     startCart();
+    startNotes();
   }
 
   // Page frame
@@ -154,8 +171,11 @@ async function render() {
     shellFor = session.user.uid;
     updateBadge();
     updateCartBadge();
+    updateNoteBadge();
   } else {
     setActive(found.nav);
+    const me = document.querySelector(".topbar__me");
+    if (me) me.innerHTML = avatarInner(session.profile);
   }
 
   const host = bare ? app : $("#main");
@@ -172,7 +192,7 @@ async function render() {
   try {
     const view = await found.view({ params: found.params, query });
     if (my !== renderToken) return; // the person already went somewhere else
-    document.title = `${view.title} · Bento`;
+    document.title = `${view.title} · Panther City Market`;
     host.innerHTML = view.html;
     if (view.mount) view.mount(host);
     window.scrollTo(0, 0);
@@ -205,6 +225,7 @@ onAuthStateChanged(auth, async (user) => {
     } else {
       stopInbox();
       stopCart();
+      stopNotes();
       inboxFor = null;
     }
   } catch (err) {
@@ -220,4 +241,4 @@ onAuthStateChanged(auth, async (user) => {
   else render();
 });
 
-if (IS_LOCAL) console.info("Bento is using the local Firebase emulators.");
+if (IS_LOCAL) console.info("Panther City Market is using the local Firebase emulators.");

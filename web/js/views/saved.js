@@ -1,12 +1,14 @@
 // Saved listings (FR-6) and the profile page.
 import { html, icon, initials, formatEventRange, toast, friendlyError, setBusy, $ } from "../ui.js";
 import {
-  loadFavorites, getListing, categoryMap, businessMap, session, updateMyName,
+  loadFavorites, getListing, categoryMap, businessMap, session, updateMyName, setMyAvatar,
   getMyRsvps, getMyFollows, getMyMemberships, getActiveListings,
 } from "../data.js";
 import { listingCard, grid, emptyState, pageHead, wireCommon } from "../components.js";
 import { logOut } from "../auth.js";
 import { updateProfile, auth } from "../fb.js";
+import { resizeImage, AVATAR } from "../photos.js";
+import { navigate } from "../router.js";
 
 export async function savedView() {
   const favs = await loadFavorites(session.user.uid);
@@ -64,11 +66,17 @@ export async function profileView() {
     html: html`
       ${pageHead("Profile")}
       <section class="profile">
-        <span class="avatar avatar--xl" aria-hidden="true">${initials(p.name)}</span>
+        <span class="avatar avatar--xl" ${p.profile_photo_url ? "" : 'aria-hidden="true"'}>${p.profile_photo_url
+          ? html`<img src="${p.profile_photo_url}" alt="Your profile photo">` : initials(p.name)}</span>
         <div>
           <h2>${p.name}</h2>
           <p class="muted">${p.gsu_email}</p>
           <p><span class="chip">${ROLE_LABEL[p.role] || p.role}</span> ${p.is_verified ? html`<span class="chip chip--ok">${icon("check", 14)} Verified GSU student</span>` : ""}</p>
+          <p class="profile__photo">
+            <button class="btn btn--small" type="button" data-avatar-add>${p.profile_photo_url ? "Change photo" : "Add a photo"}</button>
+            ${p.profile_photo_url ? html`<button class="btn btn--small btn--quiet" type="button" data-avatar-remove>Remove</button>` : ""}
+            <input type="file" accept="image/jpeg,image/png,image/webp" hidden data-avatar-input>
+          </p>
         </div>
       </section>
       ${going.length ? html`<section class="section narrow"><h2>Events you're going to</h2>
@@ -114,6 +122,22 @@ export async function profileView() {
           if (hdr) hdr.textContent = initials(name);
         } catch (ex) { err.textContent = friendlyError(ex); err.hidden = false; }
         setBusy(btn, false);
+      });
+      const fileInput = $("[data-avatar-input]", root);
+      $("[data-avatar-add]", root).addEventListener("click", () => fileInput.click());
+      fileInput.addEventListener("change", async () => {
+        const file = fileInput.files[0];
+        fileInput.value = "";
+        if (!file) return;
+        try {
+          await setMyAvatar(await resizeImage(file, AVATAR));
+          toast("Photo updated");
+          navigate("/profile");
+        } catch (ex) { toast(ex.message || friendlyError(ex), "error"); }
+      });
+      $("[data-avatar-remove]", root)?.addEventListener("click", async () => {
+        try { await setMyAvatar(null); toast("Photo removed"); navigate("/profile"); }
+        catch (ex) { toast(friendlyError(ex), "error"); }
       });
       $("[data-logout]", root).addEventListener("click", () => logOut());
     },

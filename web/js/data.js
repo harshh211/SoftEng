@@ -143,12 +143,12 @@ export async function saveListing(id, data, business, categoryName) {
     description: data.description,
     price: data.price,
     location: data.location,
-    photos: data.photo ? [data.photo] : [],
     status: data.status,
     updated_at: serverTimestamp(),
   };
-  if (data.availability) fields.availability = data.availability;
-  else fields.availability = "";
+  // `thumb` is the small cover copy shown on browse cards. Left out (undefined) = don't touch photos.
+  if (data.thumb !== undefined) fields.photos = data.thumb ? [data.thumb] : [];
+  fields.availability = data.availability || "";
   if (data.type === "event") {
     fields.event_start = Timestamp.fromDate(data.event_start);
     fields.event_end = data.event_end ? Timestamp.fromDate(data.event_end) : null;
@@ -160,6 +160,7 @@ export async function saveListing(id, data, business, categoryName) {
   }
   const ref = await addDoc(collection(db, "listings"), {
     ...fields,
+    photos: fields.photos || [],
     business_id: business.id,
     owner_id: business.owner_id,
     business_type: business.type,
@@ -175,8 +176,37 @@ export async function setListingStatus(id, status) {
   invalidate("listings");
 }
 export async function deleteListing(id) {
+  // Photos first: once the listing is gone nobody could be checked against it.
+  const photos = await getListingPhotos(id).catch(() => []);
+  if (photos.length) {
+    const batch = writeBatch(db);
+    photos.forEach((p) => batch.delete(doc(db, "photos", p.id)));
+    await batch.commit().catch(() => {});
+  }
   await deleteDoc(doc(db, "listings", id));
   invalidate("listings");
+}
+
+// ---- Photos (FR-3.2) ----------------------------------------------------------------------
+// Up to 4 small JPEGs per listing in the `photos` collection, doc ID {listing_id}_{0..3}; number 0
+// is the cover. See firestore.rules (PHOTOS) for why they are not in Firebase Storage.
+export async function getListingPhotos(listingId) {
+  const snap = await getDocs(query(collection(db, "photos"), where("listing_id", "==", listingId)));
+  return snap.docs.map(withId).sort((a, b) => a.index - b.index);
+}
+// Replaces the whole set: `photos` is an array of data URLs, `oldCount` is how many existed.
+export async function saveListingPhotos(listingId, photos, oldCount) {
+  const uid = session.user.uid;
+  const batch = writeBatch(db);
+  photos.forEach((data, index) => batch.set(doc(db, "photos", `${listingId}_${index}`), { listing_id: listingId, owner_id: uid, index, data }));
+  for (let i = photos.length; i < oldCount; i++) batch.delete(doc(db, "photos", `${listingId}_${i}`));
+  await batch.commit();
+  invalidate("listings");
+}
+// Your profile photo: a tiny square JPEG on your profile (or null to remove it).
+export async function setMyAvatar(dataUrl) {
+  await updateDoc(doc(db, "users", session.user.uid), { profile_photo_url: dataUrl });
+  session.profile.profile_photo_url = dataUrl;
 }
 
 // ---- Favorites -------------------------------------------------------------------
@@ -550,10 +580,125 @@ export async function getSellerOrders(uid) {
   return snap.docs.map(withId).sort(newestOrder);
 }
 export async function setOrderStatus(orderId, status) {
-  await updateDoc(doc(db, "orders", orderId), { status });
+  // The rules want to know who changed it and when (the other person's notification uses it).
+  await updateDoc(doc(db, "orders", orderId), {
+    status, updated_at: serverTimestamp(), updated_by: session.user.uid,
+  });
 }
 
 export async function getCartItems() {
   const snap = await getDocs(collection(db, "users", session.user.uid, "cart"));
   return snap.docs.map(withId);
+}
+
+// ---- Notifications (FR-9.2) -------------------------------------------------------------
+// There are no Cloud Functions, so nothing is "sent" to you. The list is worked out from data that
+// already exists (orders, join requests, followers, RSVPs, reports) and
+// users/{uid}.notifications_seen_at remembers when you last looked. Nobody can write a fake
+// notification into your account, because notifications are never stored. Messages have their own
+// badge, so they are not repeated here.
+const NOTE_DAYS = 30;
+const NOTE_MAX = 60;
+const notes = { list: [], at: 0, timer: null, loading: null, listeners: new Set() };
+
+const ms = (ts) => (ts?.toMillis ? ts.toMillis() : ts?.seconds != null ? ts.seconds * 1000 : Date.now());
+const chunks = (arr, n = 30) => Array.from({ length: Math.ceil(arr.length / n) }, (_, i) => arr.slice(i * n, i * n + n));
+
+export const notesSeenAt = () => {
+  const ts = session.profile?.notifications_seen_at;
+  return ts ? ms(ts) : 0;
+};
+export const noteUnread = (list = notes.list) => {
+  const seen = notesSeenAt();
+  return list.filter((n) => n.at > seen).length;
+};
+export function onNotes(fn) {
+  notes.listeners.add(fn);
+  return () => notes.listeners.delete(fn);
+}
+const tellNotes = () => notes.listeners.forEach((fn) => { try { fn(notes.list); } catch (e) { console.error(e); } });
+
+async function buildNotes() {
+  const me = session.user.uid;
+  const isAdmin = session.profile?.role === "admin";
+  const [myOrders, sellerOrders, joinReqs, myJoins, myBiz, myListings, reports, bizNames] = await Promise.all([
+    getMyOrders(me), getSellerOrders(me), getMembershipsForOwner(me), getMyMemberships(me),
+    getMyBusinesses(me), getMyListings(me), isAdmin ? getOpenReports() : [], businessMap().catch(() => ({})),
+  ]);
+  const bizName = (id) => myBiz.find((b) => b.id === id)?.name || bizNames[id]?.name || "A business";
+
+  const bizIds = myBiz.map((b) => b.id);
+  const events = myListings.filter((l) => l.type === "event" && l.status === "active");
+  const [follows, rsvps] = await Promise.all([
+    Promise.all(chunks(bizIds).map((c) => getDocs(query(collection(db, "follows"), where("business_id", "in", c)))))
+      .then((r) => r.flatMap((s) => s.docs.map(withId))),
+    Promise.all(chunks(events.map((l) => l.id)).map((c) => getDocs(query(collection(db, "rsvps"), where("listing_id", "in", c)))))
+      .then((r) => r.flatMap((s) => s.docs.map(withId))),
+  ]);
+
+  const out = [];
+  const add = (type, at, who, text, link) => out.push({ type, at, who, text, link });
+  const count = (o) => o.items.reduce((n, i) => n + i.quantity, 0);
+
+  sellerOrders.forEach((o) => {
+    if (o.status === "pending") add("order", ms(o.created_at), o.buyer_id, `placed an order: ${count(o)} item${count(o) === 1 ? "" : "s"}, $${Number(o.total).toFixed(2)}`, "/shop");
+    else if (o.status === "cancelled" && o.updated_by && o.updated_by !== me) add("order", ms(o.updated_at), o.updated_by, "cancelled their order", "/shop");
+  });
+  myOrders.forEach((o) => {
+    if (o.status !== "pending" && o.updated_by && o.updated_by !== me) {
+      add("order", ms(o.updated_at), null, `${bizName(o.business_id)} ${o.status === "fulfilled" ? "marked your order as fulfilled" : "cancelled your order"}`, "/orders");
+    }
+  });
+  joinReqs.forEach((m) => {
+    if (m.status === "pending") add("club", ms(m.requested_at), m.user_id, `wants to join ${bizName(m.business_id)}`, "/shop");
+  });
+  myJoins.forEach((m) => {
+    if ((m.status === "approved" || m.status === "rejected") && m.decided_at) {
+      add("club", ms(m.decided_at), null, `Your request to join ${bizName(m.business_id)} was ${m.status === "approved" ? "approved" : "declined"}`, `/business/${m.business_id}`);
+    }
+  });
+  follows.forEach((f) => { if (f.user_id !== me) add("follow", ms(f.created_at), f.user_id, `started following ${bizName(f.business_id)}`, `/business/${f.business_id}`); });
+  rsvps.forEach((r) => {
+    if (r.user_id !== me) add("rsvp", ms(r.created_at), r.user_id, `is going to ${events.find((l) => l.id === r.listing_id)?.title || "your event"}`, `/listing/${r.listing_id}`);
+  });
+  if (reports.length) {
+    add("report", Math.max(...reports.map((r) => ms(r.created_at))), null, `${reports.length} report${reports.length === 1 ? "" : "s"} waiting for review`, "/admin/reports");
+  }
+
+  const cutoff = Date.now() - NOTE_DAYS * 86400000;
+  const keep = out.filter((n) => n.at >= cutoff).sort((a, b) => b.at - a.at).slice(0, NOTE_MAX);
+  await Promise.all([...new Set(keep.map((n) => n.who).filter(Boolean))].map((id) => userName(id)));
+  keep.forEach((n) => { if (n.who) n.text = `${nameCache.get(n.who) || "A student"} ${n.text}`; });
+  return keep;
+}
+
+// Reload the list. Without `force`, a list that is under a minute old is reused.
+export async function loadNotes(force = false) {
+  if (!session.user) return [];
+  if (!force && Date.now() - notes.at < 60000) return notes.list;
+  if (!notes.loading) {
+    notes.loading = buildNotes()
+      .then((list) => { notes.list = list; notes.at = Date.now(); tellNotes(); return list; })
+      .catch((err) => { console.error("Could not load notifications", err); return notes.list; })
+      .finally(() => { notes.loading = null; });
+  }
+  return notes.loading;
+}
+export function startNotes() {
+  stopNotes();
+  loadNotes(true);
+  notes.timer = setInterval(() => loadNotes(true), 2 * 60 * 1000);
+}
+export function stopNotes() {
+  clearInterval(notes.timer);
+  notes.timer = null;
+  notes.list = [];
+  notes.at = 0;
+  tellNotes();
+}
+export async function markNotesSeen() {
+  if (!session.user || !session.profile) return;
+  await updateDoc(doc(db, "users", session.user.uid), { notifications_seen_at: serverTimestamp() });
+  session.profile.notifications_seen_at = Timestamp.now();
+  tellNotes();
 }

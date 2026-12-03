@@ -59,6 +59,14 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/categories/$(categoryId));
     }
 
+    // A profile photo is a small JPEG kept right on the profile (resized in the browser), or null.
+    function isValidAvatar(d) {
+      return d.get('profile_photo_url', null) == null
+        || (d.profile_photo_url is string
+            && d.profile_photo_url.size() <= 30000
+            && d.profile_photo_url.matches('data:image/jpeg;base64,.*'));
+    }
+
     // ---------- USER ----------
     match /users/{userId} {
       // Any verified user can view profiles (needed for reviews, owners, etc.).
@@ -85,7 +93,8 @@ service cloud.firestore {
             || (resource.data.role in selfRoles() && request.resource.data.role in selfRoles()))
         && (request.resource.data.is_verified == resource.data.is_verified
             || (request.resource.data.is_verified == true
-                && request.auth.token.email_verified == true));
+                && request.auth.token.email_verified == true))
+        && isValidAvatar(request.resource.data);
 
       // Admins manage roles and accounts (use case: "Manage user roles and accounts").
       allow update: if isAdmin();
@@ -169,6 +178,8 @@ service cloud.firestore {
         && optString(d, 'availability', 500)
         && optString(d, 'location', 200)
         && d.get('photos', []) is list && d.get('photos', []).size() <= 10
+        && (d.get('photos', []).size() == 0
+            || (d.photos[0] is string && d.photos[0].size() <= 30000))
         && isValidEventTimes(d)
         && d.updated_at == request.time;
     }
@@ -588,8 +599,12 @@ service cloud.firestore {
 
       allow create: if isVerifiedStudent() && isValidNewOrder(request.resource.data);
 
+      // Besides the status, the change records who made it and when (the notifications page uses
+      // it to tell the other person).
       allow update: if isVerifiedStudent()
-        && onlyChanged(['status'])
+        && onlyChanged(['status', 'updated_at', 'updated_by'])
+        && request.resource.data.updated_at == request.time
+        && request.resource.data.updated_by == request.auth.uid
         && resource.data.status == 'pending'
         && ((resource.data.buyer_id == request.auth.uid
               && request.resource.data.status == 'cancelled')
@@ -599,8 +614,36 @@ service cloud.firestore {
       // Orders are records: never deleted.
     }
 
+    // ---------- PHOTOS (FR-3.2) ----------
+    // Firebase Storage needs a paid plan, so listing photos are small JPEGs resized in the browser
+    // and kept as text in this collection: up to 4 per listing, doc ID {listing_id}_{0..3}, and
+    // number 0 is the cover. listing.photos[0] holds a tiny copy of the cover for the browse cards.
+
+    function isValidPhoto(d, photoId, l) {
+      return d.keys().hasOnly(['listing_id', 'owner_id', 'index', 'data'])
+        && d.listing_id is string
+        && d.index is int && d.index >= 0 && d.index < 4
+        && photoId == d.listing_id + '_' + ['0', '1', '2', '3'][d.index]
+        && d.owner_id == request.auth.uid
+        && l.owner_id == request.auth.uid
+        && d.data is string && d.data.size() <= 140000
+        && d.data.matches('data:image/jpeg;base64,.*');
+    }
+
+    match /photos/{photoId} {
+      allow read: if isVerifiedStudent();
+
+      // Only the owner of the listing, and the listing must exist.
+      allow create, update: if isVerifiedStudent()
+        && isValidPhoto(request.resource.data, photoId, listingAt(request.resource.data.listing_id));
+
+      // The owner (also used when a listing is deleted) or an admin.
+      allow delete: if isVerifiedStudent()
+        && (resource.data.owner_id == request.auth.uid || isAdmin());
+    }
+
     // Everything else is closed until its rules are written
-    // (notifications, activity).
+    // (activity).
     // docs/data-model.md lists the fields for each one.
   }
 }

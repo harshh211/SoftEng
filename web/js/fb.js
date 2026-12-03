@@ -1,4 +1,4 @@
-// Firebase setup for the new Bento site. Same project and Firestore as before.
+// Firebase setup for the new Panther City Market site. Same project and Firestore as before.
 // Safe to commit: access is controlled by firestore.rules.
 // The SDK version matches the rest of the project (12.0.0).
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.0.0/firebase-app.js";

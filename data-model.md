@@ -1,6 +1,6 @@
-# Bento data model (Firestore)
+# Panther City Market data model (Firestore)
 
-Firestore collections for Bento, based on the ERD (`docs/BentoERD.pdf`, editable source `docs/BentoERD.drawio`) plus the collections
+Firestore collections for Panther City Market, based on the ERD (`docs/BentoERD.pdf`, editable source `docs/BentoERD.drawio`) plus the collections
 needed by requirements and use cases the ERD doesn't cover.
 
 ✅ security rules written · ⬜ no rules yet. A collection without rules is locked: nobody can
@@ -73,7 +73,8 @@ Document ID = Firebase Auth `uid`. Created at sign-up by `public/js/auth.js`.
 | `gsu_email` | string | Lowercase; must match the signed-in email |
 | `role` | string | `student` · `owner` · `organization` · `admin` |
 | `is_verified` | bool | Copied from Firebase email verification |
-| `profile_photo_url` | string \| null | Storage path `users/{uid}/profile/...` |
+| `profile_photo_url` | string \| null | A small square JPEG as a data URL (≤ 30,000 characters), resized in the browser |
+| `notifications_seen_at` | timestamp | Added the first time you open Notifications |
 | `created_at` | timestamp | |
 
 Rules: everyone starts as `student`. A user can switch themselves between `student`, `owner`
@@ -138,7 +139,7 @@ Products, services and events (FR-3, FR-7).
 | `price` | number | ✔ | 0–100000. Use 0 for free events |
 | `availability` | string | | ≤ 500, e.g. "Weekdays after 3pm" (FR-3.3) |
 | `location` | string | | ≤ 200 |
-| `photos` | string[] | | ≤ 10 Storage URLs; the first one is the cover photo (FR-3.2, NFR-1.2) |
+| `photos` | string[] | | ≤ 10. Holds one small cover copy (data URL ≤ 30,000 characters) for the browse cards, or an older https link. The full photos are in the `photos` collection (FR-3.2, NFR-1.2) |
 | `event_start` | timestamp | events only | Required when `type == "event"` (FR-7.2) |
 | `event_end` | timestamp \| null | | Must be after `event_start` |
 | `status` | string | ✔ | `active` · `hidden` · `removed` |
@@ -176,8 +177,7 @@ export function makeKeywords(title, categoryName = "") {
 
 This matches whole words only: "braids" finds "Box braids", "brai" doesn't.
 
-**Uploading photos.** Create the listing first so it has an ID. Upload photos to
-`users/{uid}/listings/{listing_id}/{file}`, then save the download URLs into `photos`.
+**Uploading photos.** Create the listing first so it has an ID, then save the photos (see `photos/{photo_id}` below).
 
 ### `reviews/{review_id}` ✅
 
@@ -281,10 +281,25 @@ messages are never edited or deleted. The unread badge (FR-9.2) counts chats who
 contains you. Queries use `participant_ids array-contains uid` with no `orderBy` (sorted in the app),
 so no new index is needed.
 
-### `notifications/{notification_id}` ⬜
+### Notifications ✅ (no collection)
 
-`user_id`, `type` (`message` · `membership` · `review` · `report`), `text`, `link`, `read` (bool),
-`created_at`.
+FR-9.2. There is no `notifications` collection. With no Cloud Functions, any stored notification would
+have to be written by the sender's browser, which would let anyone spam anyone. Instead the app works
+the list out from data that already exists and is already protected by the rules:
+
+| Notification | Comes from | Time |
+|---|---|---|
+| New order (seller) | `orders` where `owner_id` is you and status is `pending` | `created_at` |
+| Order fulfilled or cancelled (buyer), or cancelled by the buyer (seller) | `orders` with `updated_by` not you | `updated_at` |
+| Someone wants to join your club | `memberships` where `owner_id` is you and status is `pending` | `requested_at` |
+| Your join request was approved or declined | your `memberships` with `decided_at` | `decided_at` |
+| New follower | `follows` for your businesses | `created_at` |
+| Someone is going to your event | `rsvps` for your active events | `created_at` |
+| Reports to review (admins) | open `reports` | newest `created_at` |
+
+The last 30 days are shown. `users/{uid}.notifications_seen_at` (a timestamp on your own profile)
+remembers when you last opened the page; anything newer is "new" and counts in the bell badge.
+Messages keep their own badge. The list reloads every 2 minutes and when the page opens.
 
 ### `users/{user_id}/cart/{listing_id}` ✅
 
@@ -307,6 +322,7 @@ FR-12.2.
 | `status` | string | `pending` · `paid` · `fulfilled` · `cancelled`. Starts `pending`. `paid` is kept for real online payments later |
 | `payment_ref` | string \| null | Stripe payment ID later; `null` while checkout is simulated |
 | `created_at` | timestamp | Server time |
+| `updated_at`, `updated_by` | timestamp, string | Added when the status changes: server time and who changed it |
 
 There is no Cloud Function. The security rules do the job: they read every item's listing and check
 that the price, title and business match, that the listing is an active product or service, and that
@@ -344,16 +360,25 @@ the user's three most common categories that they haven't favorited.
 If a query fails with "The query requires an index", the error message includes a link that
 creates the index. Click it, then copy the new index into `firestore.indexes.json` so it's in Git.
 
-## Storage (photos)
+## Photos
 
-`storage.rules` lets verified students view images, and lets a user upload only under
-`users/{their uid}/...`. Uploads must be JPEG, PNG or WebP and under 5 MB.
+Firebase Storage needs the Blaze (pay-as-you-go) plan, so Panther City Market does not use it. Photos are resized in the
+browser (`web/js/photos.js`) and kept as small JPEG text instead, which stays on the free plan.
 
-Firebase Storage requires the Blaze (pay-as-you-go) plan. Once Storage is enabled
-(Build → Storage → Get started), add this to `firebase.json` so the rules deploy with everything else:
+### `photos/{photo_id}` ✅
 
-```json
-"storage": { "rules": "storage.rules" }
-```
+Doc ID `{listing_id}_{0..3}`. Up to 4 per listing; number 0 is the cover.
 
-Until then, deploy only the Firestore rules: `firebase deploy --only firestore`.
+| Field | Type | Notes |
+|---|---|---|
+| `listing_id` | string | The listing must exist |
+| `owner_id` | string | Must be you, and you must own the listing |
+| `index` | int | 0 to 3, must match the doc ID |
+| `data` | string | `data:image/jpeg;base64,...`, at most 140,000 characters (about 100 KB; the app resizes to 900 px) |
+
+Any verified student can read them (the detail page queries `listing_id ==`). Only the listing's owner can
+create or change them, and the owner or an admin can delete them. The app deletes a listing's photos when
+the listing is deleted. The browse cards use the small copy in `listing.photos[0]` (320 px, under 30,000
+characters) so Discover stays fast. Profile photos live on the profile itself (`profile_photo_url`, 160 px square).
+
+If the app grows, move to Firebase Storage on the Blaze plan: the photo fields would hold download URLs instead.

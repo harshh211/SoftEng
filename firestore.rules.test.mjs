@@ -131,6 +131,14 @@ function newOrder(user, overrides = {}) {
   };
 }
 
+// A status change on an order also records who made it and when.
+const orderChange = (user, status, extra = {}) => ({ status, updated_at: serverTimestamp(), updated_by: user.uid, ...extra });
+
+// ---------- photo helpers ----------
+const JPEG = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ";
+const newPhoto = (user, overrides = {}) => ({ listing_id: "activeListing", owner_id: user.uid, index: 0, data: JPEG, ...overrides });
+const photoDoc = (user, id = "activeListing_0") => doc(as(user), "photos", id);
+
 async function seedOrder(overrides = {}) {
   await seed("orders", "order1", newOrder(BOB, overrides));
 }
@@ -251,6 +259,20 @@ describe("users", () => {
     await assertFails(updateDoc(doc(as(BOB), "users", ALICE.uid), { name: "hacked" }));
   });
 
+  test("a user can record when they last looked at their notifications, only on their own profile", async () => {
+    await assertSucceeds(updateDoc(doc(as(BOB), "users", BOB.uid), { notifications_seen_at: serverTimestamp() }));
+    await assertFails(updateDoc(doc(as(BOB), "users", ALICE.uid), { notifications_seen_at: serverTimestamp() }));
+  });
+
+  test("a profile photo must be a small JPEG, or null", async () => {
+    await assertSucceeds(updateDoc(doc(as(BOB), "users", BOB.uid), { profile_photo_url: JPEG }));
+    await assertSucceeds(updateDoc(doc(as(BOB), "users", BOB.uid), { profile_photo_url: null }));
+    await assertFails(updateDoc(doc(as(BOB), "users", BOB.uid), { profile_photo_url: "https://example.com/me.png" }));
+    await assertFails(updateDoc(doc(as(BOB), "users", BOB.uid), { profile_photo_url: "data:image/svg+xml;base64,PHN2Zz4=" }));
+    await assertFails(updateDoc(doc(as(BOB), "users", BOB.uid), { profile_photo_url: JPEG + "A".repeat(30000) }));
+    await assertFails(updateDoc(doc(as(BOB), "users", BOB.uid), { profile_photo_url: 5 }));
+  });
+
   test("an admin can change anyone's role", async () => {
     await assertSucceeds(updateDoc(doc(as(ADMIN), "users", BOB.uid), { role: "admin" }));
   });
@@ -338,6 +360,12 @@ describe("businesses", () => {
 describe("listings", () => {
   test("the owner of an active business can create a listing", async () => {
     await assertSucceeds(setDoc(doc(as(ALICE), "listings", "new1"), newListing()));
+  });
+
+  test("the cover photo kept on the listing must be small", async () => {
+    await assertSucceeds(setDoc(doc(as(ALICE), "listings", "p1"), newListing({ photos: [JPEG] })));
+    await assertFails(setDoc(doc(as(ALICE), "listings", "p2"), newListing({ photos: [JPEG + "A".repeat(30000)] })));
+    await assertFails(setDoc(doc(as(ALICE), "listings", "p3"), newListing({ photos: [5] })));
   });
 
   test("cannot create a listing on someone else's business", async () => {
@@ -1230,38 +1258,46 @@ describe("orders", () => {
 
   test("the buyer can cancel a pending order, but not mark it fulfilled", async () => {
     await seedOrder();
-    await assertFails(updateDoc(doc(as(BOB), "orders", "order1"), { status: "fulfilled" }));
-    await assertFails(updateDoc(doc(as(BOB), "orders", "order1"), { status: "paid" }));
-    await assertSucceeds(updateDoc(doc(as(BOB), "orders", "order1"), { status: "cancelled" }));
+    await assertFails(updateDoc(doc(as(BOB), "orders", "order1"), orderChange(BOB, "fulfilled")));
+    await assertFails(updateDoc(doc(as(BOB), "orders", "order1"), orderChange(BOB, "paid")));
+    await assertSucceeds(updateDoc(doc(as(BOB), "orders", "order1"), orderChange(BOB, "cancelled")));
   });
 
   test("the seller can fulfil or cancel a pending order", async () => {
     await seedOrder();
-    await assertSucceeds(updateDoc(doc(as(ALICE), "orders", "order1"), { status: "fulfilled" }));
+    await assertSucceeds(updateDoc(doc(as(ALICE), "orders", "order1"), orderChange(ALICE, "fulfilled")));
     await seed("orders", "order2", newOrder(BOB));
-    await assertSucceeds(updateDoc(doc(as(ALICE), "orders", "order2"), { status: "cancelled" }));
+    await assertSucceeds(updateDoc(doc(as(ALICE), "orders", "order2"), orderChange(ALICE, "cancelled")));
   });
 
   test("nobody else can change an order's status", async () => {
     await seedOrder();
-    await assertFails(updateDoc(doc(as(CLUB), "orders", "order1"), { status: "cancelled" }));
-    await assertFails(updateDoc(doc(as(ADMIN), "orders", "order1"), { status: "cancelled" }));
+    await assertFails(updateDoc(doc(as(CLUB), "orders", "order1"), orderChange(CLUB, "cancelled")));
+    await assertFails(updateDoc(doc(as(ADMIN), "orders", "order1"), orderChange(ADMIN, "cancelled")));
   });
 
   test("only the status can change, never the items, total or people", async () => {
     await seedOrder();
-    await assertFails(updateDoc(doc(as(ALICE), "orders", "order1"), { status: "fulfilled", total: 1 }));
-    await assertFails(updateDoc(doc(as(BOB), "orders", "order1"), { status: "cancelled", owner_id: BOB.uid }));
+    await assertFails(updateDoc(doc(as(ALICE), "orders", "order1"), orderChange(ALICE, "fulfilled", { total: 1 })));
+    await assertFails(updateDoc(doc(as(BOB), "orders", "order1"), orderChange(BOB, "cancelled", { owner_id: BOB.uid })));
     await assertFails(updateDoc(doc(as(BOB), "orders", "order1"), { total: 1 }));
     await assertFails(updateDoc(doc(as(BOB), "orders", "order1"), { payment_ref: "pi_123" }));
   });
 
+  test("a status change must record who made it and when", async () => {
+    await seedOrder();
+    await assertFails(updateDoc(doc(as(ALICE), "orders", "order1"), { status: "fulfilled" }));
+    await assertFails(updateDoc(doc(as(ALICE), "orders", "order1"), { status: "fulfilled", updated_at: serverTimestamp(), updated_by: BOB.uid }));
+    await assertFails(updateDoc(doc(as(ALICE), "orders", "order1"), { status: "fulfilled", updated_at: Timestamp.fromDate(new Date("2020-01-01")), updated_by: ALICE.uid }));
+    await assertSucceeds(updateDoc(doc(as(ALICE), "orders", "order1"), orderChange(ALICE, "fulfilled")));
+  });
+
   test("a finished order cannot be changed again", async () => {
     await seedOrder({ status: "fulfilled" });
-    await assertFails(updateDoc(doc(as(ALICE), "orders", "order1"), { status: "cancelled" }));
-    await assertFails(updateDoc(doc(as(BOB), "orders", "order1"), { status: "cancelled" }));
+    await assertFails(updateDoc(doc(as(ALICE), "orders", "order1"), orderChange(ALICE, "cancelled")));
+    await assertFails(updateDoc(doc(as(BOB), "orders", "order1"), orderChange(BOB, "cancelled")));
     await seed("orders", "order2", newOrder(BOB, { status: "cancelled" }));
-    await assertFails(updateDoc(doc(as(ALICE), "orders", "order2"), { status: "fulfilled" }));
+    await assertFails(updateDoc(doc(as(ALICE), "orders", "order2"), orderChange(ALICE, "fulfilled")));
   });
 
   test("orders are never deleted", async () => {
@@ -1269,6 +1305,74 @@ describe("orders", () => {
     await assertFails(deleteDoc(doc(as(BOB), "orders", "order1")));
     await assertFails(deleteDoc(doc(as(ALICE), "orders", "order1")));
     await assertFails(deleteDoc(doc(as(ADMIN), "orders", "order1")));
+  });
+});
+
+// ---------- photos ----------
+describe("photos", () => {
+  test("the owner of a listing can save up to 4 photos for it", async () => {
+    for (let i = 0; i < 4; i++) {
+      await assertSucceeds(setDoc(photoDoc(ALICE, `activeListing_${i}`), newPhoto(ALICE, { index: i })));
+    }
+    await assertSucceeds(setDoc(photoDoc(ALICE), newPhoto(ALICE, { data: JPEG + "AAAA" })));
+  });
+
+  test("nobody else can add photos to someone's listing", async () => {
+    await assertFails(setDoc(photoDoc(BOB), newPhoto(BOB)));
+    await assertFails(setDoc(photoDoc(BOB), newPhoto(ALICE)));
+    await assertFails(setDoc(photoDoc(ADMIN), newPhoto(ADMIN)));
+  });
+
+  test("the listing must exist", async () => {
+    await assertFails(setDoc(photoDoc(ALICE, "nope_0"), newPhoto(ALICE, { listing_id: "nope" })));
+  });
+
+  test("the index is 0 to 3 and must match the document ID", async () => {
+    await assertFails(setDoc(photoDoc(ALICE, "activeListing_4"), newPhoto(ALICE, { index: 4 })));
+    await assertFails(setDoc(photoDoc(ALICE, "activeListing_0"), newPhoto(ALICE, { index: 1 })));
+    await assertFails(setDoc(photoDoc(ALICE, "random"), newPhoto(ALICE)));
+    await assertFails(setDoc(photoDoc(ALICE, "activeListing_-1"), newPhoto(ALICE, { index: -1 })));
+    await assertFails(setDoc(photoDoc(ALICE, "activeListing_0"), newPhoto(ALICE, { index: "0" })));
+  });
+
+  test("the photo must be a JPEG under the size limit", async () => {
+    await assertFails(setDoc(photoDoc(ALICE), newPhoto(ALICE, { data: "https://example.com/a.jpg" })));
+    await assertFails(setDoc(photoDoc(ALICE), newPhoto(ALICE, { data: "data:image/png;base64,iVBOR" })));
+    await assertFails(setDoc(photoDoc(ALICE), newPhoto(ALICE, { data: "data:image/svg+xml;base64,PHN2Zz4=" })));
+    await assertFails(setDoc(photoDoc(ALICE), newPhoto(ALICE, { data: JPEG + "A".repeat(140000) })));
+    await assertFails(setDoc(photoDoc(ALICE), newPhoto(ALICE, { data: 5 })));
+  });
+
+  test("owner_id must be you, and no extra fields", async () => {
+    await assertFails(setDoc(photoDoc(ALICE), newPhoto(ALICE, { owner_id: BOB.uid })));
+    await assertFails(setDoc(photoDoc(ALICE), newPhoto(ALICE, { caption: "hi" })));
+    await assertFails(setDoc(photoDoc(ALICE), { listing_id: "activeListing", owner_id: ALICE.uid, index: 0 }));
+  });
+
+  test("verified students can view photos; unverified and non-GSU accounts cannot", async () => {
+    await seed("photos", "activeListing_0", newPhoto(ALICE));
+    await assertSucceeds(getDoc(photoDoc(BOB)));
+    await assertSucceeds(getDocs(query(collection(as(BOB), "photos"), where("listing_id", "==", "activeListing"))));
+    await assertFails(getDoc(doc(as(BOB, { email_verified: false }), "photos", "activeListing_0")));
+    const outsider = { uid: "eve", email: "eve@gmail.com" };
+    await assertFails(getDoc(photoDoc(outsider)));
+  });
+
+  test("the owner or an admin can delete a photo; others cannot", async () => {
+    await seed("photos", "activeListing_0", newPhoto(ALICE));
+    await seed("photos", "activeListing_1", newPhoto(ALICE, { index: 1 }));
+    await assertFails(deleteDoc(photoDoc(BOB)));
+    await assertSucceeds(deleteDoc(photoDoc(ALICE)));
+    await assertSucceeds(deleteDoc(photoDoc(ADMIN, "activeListing_1")));
+  });
+
+  test("photos can be saved and removed together in one batch", async () => {
+    await seed("photos", "activeListing_2", newPhoto(ALICE, { index: 2 }));
+    const db = as(ALICE);
+    const batch = writeBatch(db);
+    for (let i = 0; i < 2; i++) batch.set(doc(db, "photos", `activeListing_${i}`), newPhoto(ALICE, { index: i }));
+    batch.delete(doc(db, "photos", "activeListing_2"));
+    await assertSucceeds(batch.commit());
   });
 });
 
